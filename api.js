@@ -10,7 +10,11 @@ async function passwordHash(password,salt) {
 const fail = (msg,status=400) => {throw Object.assign(new Error(msg),{status})};
 const json = (body,status=200,headers={}) => Response.json(body,{status,headers:{'Cache-Control':'no-store',...headers}});
 const field = (v,max=120) => typeof v==='string' ? v.trim().slice(0,max) : '';
-const expose = row => ({id:row.id,quantity:row.quantity,total:row.total,shipping:row.shipping,status:row.status,created:row.created});
+const expose = row => {
+  let address={};try{address=JSON.parse(row.address||'{}')}catch{}
+  return {id:row.id,quantity:row.quantity,total:row.total,shipping:row.shipping,status:row.status,created:row.created,
+    deliveryStatus:row.shipping_status||(row.status==='pago'?'preparando':null),deliveryUpdated:row.shipping_updated||row.created,city:address.city||null,state:address.state||null};
+};
 async function shipping(raw) {
   const cep = field(raw,12).replace(/\D/g,'');
   if(cep.length!==8) fail('Informe um CEP com oito dígitos.');
@@ -29,9 +33,9 @@ async function recordPayment(db,o,payment){
     const status=({approved:'pago',rejected:'recusado',cancelled:'cancelado',refunded:'estornado',partially_refunded:'estorno_parcial',charged_back:'contestado'})[payment.status]||'pendente';
     const pix=payment.point_of_interaction?.transaction_data;
     if(pix?.qr_code) await db.run('UPDATE payment_attempts SET code=?,qr_url=? WHERE order_id=?',pix.qr_code,/^https:\/\//i.test(pix.qr_url||'')?pix.qr_url:null,o.id);
-    await db.run(`UPDATE orders SET payment=?,status=?,method=? WHERE id=? AND (payment IS NULL OR payment=?) AND
+    await db.run(`UPDATE orders SET payment=?,status=?,method=?,shipping_status=CASE WHEN ?='pago' AND shipping_status IS NULL THEN 'preparando' ELSE shipping_status END,shipping_updated=CASE WHEN ?='pago' AND shipping_status IS NULL THEN ? ELSE shipping_updated END WHERE id=? AND (payment IS NULL OR payment=?) AND
       (status IN ('novo','pendente') OR status=? OR (status='pago' AND ? IN ('estorno_parcial','estornado','contestado')) OR (status='estorno_parcial' AND ?='estornado'))`,
-      String(payment.id),status,payment.payment_method_id,o.id,String(payment.id),status,status,status);
+      String(payment.id),status,payment.payment_method_id,status,status,new Date().toISOString(),o.id,String(payment.id),status,status,status);
     const current=await db.first('SELECT * FROM orders WHERE id=?',o.id);
     if(current.payment!==String(payment.id))fail('Pagamento divergente.',409);
     return paymentView(db,current,pix);

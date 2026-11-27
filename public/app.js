@@ -79,9 +79,17 @@ async function payment(o){
   }catch(e){if(ticket===view&&generation===serial)notice(e.message,true)}
   }
 }
+const deliverySteps=['preparando','em_rota','no_estado','na_cidade','entregue'];
+const deliveryLabels=['Preparando','Em rota','No seu estado','Na sua cidade','Entregue'];
+function tracker(o){
+ const current=Math.max(0,deliverySteps.indexOf(o.deliveryStatus||'preparando'));
+ return `<section class="tracking"><div class="tracking-head"><div><small>ACOMPANHAMENTO</small><h3>Seu pedido está ${deliveryLabels[current].toLowerCase()}</h3></div><span class="tracking-icon">▰</span></div><div class="track-progress" role="progressbar" aria-label="Progresso do pedido" aria-valuemin="1" aria-valuemax="5" aria-valuenow="${current+1}"><span style="width:${current*25}%"></span></div><ol class="track-steps">${deliveryLabels.map((label,index)=>`<li class="${index<current?'done':index===current?'current':''}"><span></span><div><b>${label}</b><small>${index<current?'Etapa concluída':index===current?'Atualização confirmada':'Aguardando atualização'}</small></div></li>`).join('')}</ol><p class="track-note">As etapas avançam conforme o envio é atualizado.</p></section>`;
+}
+function showTracking(o){display('Acompanhar pedido',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b></p>${tracker(o)}`)}
+async function trackOrder(id){const rows=await api('orders');const order=rows.find(item=>item.id===id);if(!order)throw Error('Pedido não encontrado.');showTracking(order)}
 function resultView(o){
   if(o.status==='pago' && o.id===checkoutId){quantity=0;checkoutId=null;sync()}
-  display(o.code && o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${primary('Ver meus pedidos','orders')}`);
+  display(o.code && o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${o.status==='pago'?`<button class="secondary wide" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}${primary('Ver meus pedidos','orders')}`);
   if(o.status==='pendente'){
     const ticket=view;
     async function refresh(){
@@ -99,12 +107,13 @@ async function orders(){
   if(!store.user){next='orders';auth();return}
   display('Meus pedidos','<p class="loading">Carregando pedidos…</p>');const ticket=view;
   const rows=await api('orders');if(view!==ticket)return;
-  display('Meus pedidos',rows.length?rows.map(o=>`<div class="order"><div class="line"><b>#${esc(o.id.slice(0,8).toUpperCase())}</b><span>${money(o.total)}</span></div><p>${o.quantity} livro(s) · ${new Date(o.created).toLocaleDateString('pt-BR')}</p><p>${titles[o.status]||'Em análise'}</p>${['novo','pendente','pago'].includes(o.status)?`<button class="secondary" data-order="${esc(o.id)}">${o.status==='novo'?'Abrir pagamento':'Consultar pagamento'}</button>`:''}</div>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
+  display('Meus pedidos',rows.length?rows.map(o=>`<div class="order"><div class="line"><b>#${esc(o.id.slice(0,8).toUpperCase())}</b><span>${money(o.total)}</span></div><p>${o.quantity} livro(s) · ${new Date(o.created).toLocaleDateString('pt-BR')}</p><p>${titles[o.status]||'Em análise'}</p>${['novo','pendente'].includes(o.status)?`<button class="secondary" data-order="${esc(o.id)}">${o.status==='novo'?'Abrir pagamento':'Consultar pagamento'}</button>`:''}${o.status==='pago'?`<button class="secondary" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}</div>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
 }
 document.addEventListener('click',async e=>{
- const button=e.target.closest('[data-action],[data-order]');if(!button)return;
+ const button=e.target.closest('[data-action],[data-order],[data-track]');if(!button)return;
  await ready;
  try{
+ if(button.dataset.track){busy(button,true);await trackOrder(button.dataset.track);return}
  if(button.dataset.order){busy(button,true);let id=button.dataset.order;
   if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);await payment(o);return}
   const o=await api('status',{id});if(o.status==='novo')await payment(o);else resultView(o);return}
