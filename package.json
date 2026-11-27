@@ -1,0 +1,12 @@
+{
+  "name": "poulpy-loja",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "build": "node build.js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

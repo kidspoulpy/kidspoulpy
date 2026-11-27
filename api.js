@@ -1,0 +1,103 @@
+import {providers} from './payments.js';
+const encoder = new TextEncoder();
+const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2,'0')).join('');
+const digest = async value => hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
+async function passwordHash(password,salt) {
+  const key = await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:encoder.encode(salt),iterations:100000,hash:'SHA-256'},key,256));
+}
+const fail = (msg,status=400) => {throw Object.assign(new Error(msg),{status})};
+const json = (body,status=200,headers={}) => Response.json(body,{status,headers:{'Cache-Control':'no-store',...headers}});
+const field = (v,max=120) => typeof v==='string' ? v.trim().slice(0,max) : '';
+const expose = row => ({id:row.id,quantity:row.quantity,total:row.total,shipping:row.shipping,status:row.status,created:row.created});
+async function shipping(raw) {
+  const cep = field(raw,12).replace(/\D/g,'');
+  if(cep.length!==8) fail('Informe um CEP com oito dígitos.');
+  let data;
+  try {
+    const res=await fetch('https://viacep.com.br/ws/'+cep+'/json/',{signal:AbortSignal.timeout(7000)});
+    if(!res.ok) throw Error(); data=await res.json();
+  } catch {fail('A consulta de CEP está indisponível. Tente novamente.',503)}
+  if(data.erro || !data.localidade || !data.uf) fail('CEP não encontrado. Confira os números.');
+  const key=await digest(data.uf+'|'+data.localidade.normalize('NFC'));
+  return {cep,city:data.localidade,state:data.uf,street:data.logradouro||'',district:data.bairro||'',fee:401+parseInt(key.slice(0,8),16)%599};
+}
+async function recordPayment(db,o,payment){
+    if(String(payment.external_reference)!==o.id||Math.round(payment.transaction_amount*100)!==o.total||payment.currency_id!=='BRL'||!payment.id) fail('Não foi possível conferir o pagamento.',502);
+    const status=({approved:'pago',rejected:'recusado',cancelled:'cancelado',refunded:'estornado',charged_back:'contestado'})[payment.status]||'pendente';
+    await db.run('UPDATE orders SET payment=?, status=?,method=? WHERE id=? AND (payment IS NULL OR payment=?)',String(payment.id),status,payment.payment_method_id,o.id,String(payment.id));
+    const pix=payment.point_of_interaction?.transaction_data;
+    return {...expose(o),status,qr:status==='pendente'?pix?.qr_code_base64:undefined,code:status==='pendente'?pix?.qr_code:undefined};
+}
+export async function api(req,env,db,ip) {
+ try {
+  const path=new URL(req.url).pathname.slice(5),post=req.method==='POST';
+  if(!post && req.method!=='GET') fail('Método inválido.',405);
+  if(post && req.headers.get('origin') && req.headers.get('origin')!==new URL(req.url).origin) fail('Origem inválida.',403);
+  let b={};
+  if(post){if(!req.headers.get('content-type')?.startsWith('application/json')) fail('Envie JSON.',415);
+    const raw=await req.text();if(raw.length>16000) fail('Dados muito longos.',413);try{b=JSON.parse(raw)}catch{fail('Dados inválidos.')}}
+  const token=(req.headers.get('cookie')||'').match(/(?:^|;\s*)poulpy=([0-9a-f-]{36})/)?.[1];
+  const session=token?await digest(token):'';
+  const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
+  const provider=env.PAYMENT_PROVIDER||'mercadopago', adapter=providers[provider];
+  const price=Number(env.BOOK_PRICE_CENTS||8990);
+  if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
+  if(path==='store'&&!post) return json({price,user,provider,...(adapter?.config(env)||{ready:false})});
+  const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
+  if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
+  if(['login','register'].includes(path)&&post) {
+    const email=field(b.email,254).toLowerCase(),name=field(b.name,80),password=b.password;
+    if(!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length>256) fail('Confira o e-mail e a senha.');
+    if(path==='register' && (name.length<2||password.length<8)) fail('Informe seu nome e uma senha com pelo menos 8 caracteres.');
+    const now=Date.now(),bucket=await digest(ip+'|'+path);
+    await db.run('DELETE FROM attempts WHERE expiry<?',now);
+    await db.run('INSERT INTO attempts VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1',bucket,now+600000);
+    if((await db.first('SELECT count FROM attempts WHERE bucket=?',bucket)).count>35) fail('Aguarde alguns minutos para tentar novamente.',429);
+    let record=await db.first('SELECT * FROM users WHERE email=?',email);
+    if(path==='register'){
+      if(record) fail('Esse e-mail já tem cadastro. Entre para continuar.',409);
+      const salt=crypto.randomUUID(),id=crypto.randomUUID(),hash=await passwordHash(password,salt);
+      await db.run('INSERT INTO users VALUES (?,?,?,?,?)',id,name,email,salt,hash);record={id,name,email};
+    } else if(await passwordHash(password,record?.salt||'invalid')!==record?.hash) fail('E-mail ou senha incorretos.',401);
+    const value=crypto.randomUUID();await db.run('DELETE FROM sessions WHERE expiry<?',now);
+    await db.run('INSERT INTO sessions VALUES (?,?,?)',await digest(value),record.id,now+604800000);
+    return json({name:record.name,email:record.email},200,{'Set-Cookie':cookie(value,604800)});
+  }
+  if(path==='notifications/mercadopago'&&post){
+    if(b.type!=='payment')return json({ok:true});
+    const id=String(b.data?.id||'');
+    if(!/^\d{1,30}$/.test(id)||!env.MP_ACCESS_TOKEN)fail('Evento inválido.');
+    const payment=await providers.mercadopago.read(env,id);
+    const order=await db.first('SELECT * FROM orders WHERE id=? AND provider=?',String(payment.external_reference||''),'mercadopago');
+    if(order && (!order.payment||order.payment===id))await recordPayment(db,order,payment);
+    return json({ok:true});
+  }
+  if(!user) fail('Entre na sua conta para continuar.',401);
+  if(path==='shipping'&&post) return json(await shipping(b.cep));
+  if(path==='orders'&&!post) return json((await db.all('SELECT * FROM orders WHERE uid=? ORDER BY created DESC',user.id)).map(expose));
+  if(path==='orders'&&post){
+    if(!Number.isInteger(b.quantity)||b.quantity<1||b.quantity>20) fail('Quantidade inválida.');
+    const a=b.address||{},q=await shipping(a.cep);
+    const address={...q,street:field(a.street),district:field(a.district),number:field(a.number,15),extra:field(a.extra)};
+    if(!address.street||!address.number||!address.district) fail('Complete o endereço de entrega.');
+    if(!/^[0-9a-f-]{36}$/.test(b.id||'')) fail('Identificador inválido.');
+    await db.run('INSERT INTO orders(id,uid,quantity,total,shipping,address,created,provider) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',b.id,user.id,b.quantity,price*b.quantity+q.fee,q.fee,JSON.stringify(address),new Date().toISOString(),provider);
+    const saved=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
+    if(!saved) fail('Pedido inválido.');return json(expose(saved));
+  }
+  if(['pay','status'].includes(path)&&post){
+    const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
+    if(!o) fail('Pedido não encontrado.',404);
+    const gateway=providers[o.provider];if(!gateway?.config(env).ready) fail('O pagamento estará disponível assim que a loja ativar o checkout.',503);
+    let payment;
+    try {
+      if(o.payment) payment=await gateway.read(env,o.payment);
+      else if(path==='pay') payment=await gateway.charge(env,o,user,b.form||{});
+      else return json(expose(o));
+    } catch(e){fail(e.message,502)}
+    return json(await recordPayment(db,o,payment));
+  }
+  fail('Recurso não encontrado.',404);
+ } catch(e){return json({error:e.status?e.message:'Não foi possível concluir. Tente novamente.'},e.status||500)}
+}
