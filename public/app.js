@@ -4,7 +4,8 @@ const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',curr
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let store = {price:8990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
 let address = {}, quote, next = '', checkoutId, brick, view=0;
-const titles={novo:'Aguardando pagamento',pendente:'Pagamento em análise',pago:'Pagamento aprovado',recusado:'Pagamento recusado',cancelado:'Pagamento cancelado',estornado:'Pagamento estornado',contestado:'Pagamento contestado'};
+const clipTitles={letras:'O alfabeto ganha voz',animais:'Quem é esse bicho?',frutas:'Uma feira de descobertas'};
+const titles={estorno_parcial:'Estorno parcial',novo:'Aguardando pagamento',pendente:'Pagamento em análise',pago:'Pagamento aprovado',recusado:'Pagamento recusado',cancelado:'Pagamento cancelado',estornado:'Pagamento estornado',contestado:'Pagamento contestado'};
 async function api(path,body){
   const res=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await res.json();if(!res.ok) throw Error(data.error||'Tente novamente.');return data;
@@ -48,19 +49,51 @@ function addressFields(){
 async function payment(o){
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
   if(!store.ready){notice('Pix e cartão aguardam ativação pela loja. Seu pedido está salvo em Pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
+  const container=$('#paymentBrick');
+  container.innerHTML=`<div class="switches"><button id="selectPix" ${store.pixReady?'':'disabled'}>Pix</button><button id="selectCard" ${store.cardReady?'':'disabled'}>Cartão · 3x sem juros</button></div><div id="methodBody"></div>`;
+  let generation=0;
+  function select(isPix){
+    ++generation;brick?.unmount();brick=null;
+    $('#selectPix').classList.toggle('on',isPix);$('#selectCard').classList.toggle('on',!isPix);
+    const area=$('#methodBody');area.replaceChildren();notice('');
+    if(!isPix){mountCard(generation);return}
+    area.innerHTML='<p>Gere o QR Code ou pague com o Pix copia e cola no aplicativo do seu banco.</p><button class="primary wide">Gerar Pix</button>';
+    area.querySelector('button').onclick=async e=>{
+      const button=e.currentTarget;busy(button,true);$('#selectCard').disabled=true;
+      try{const result=await api('pay',{id:o.id,form:{payment_method_id:'pix'}});if(ticket===view)resultView(result)}
+      catch(err){if(ticket===view)notice(err.message,true)}
+      finally{busy(button,false);if(ticket===view)$('#selectCard').disabled=!store.cardReady}
+    };
+  }
+  $('#selectPix').onclick=()=>select(true);$('#selectCard').onclick=()=>select(false);select(store.pixReady);
+  async function mountCard(serial){
   try{
-    const {mount}=await import('/gateways/'+encodeURIComponent(o.provider||store.provider)+'.js');
-    const isCurrent=()=>ticket===view;
-    const controller=await mount({element:'paymentBrick',publicKey:store.publicKey,total:o.total,email:store.user.email,isCurrent,
+    const {mount}=await import('/gateways/mercadopago.js');
+    const isCurrent=()=>ticket===view&&generation===serial;
+    if(!isCurrent())return;
+    const controller=await mount({element:'methodBody',publicKey:store.publicKey,total:o.total,email:store.user.email,isCurrent,
       report:message=>{if(isCurrent())notice(message,true)},
       submit:async form=>{try{const result=await api('pay',{id:o.id,form});if(isCurrent())resultView(result)}catch(e){if(isCurrent())notice(e.message,true);throw e}}
     });
     if(isCurrent())brick=controller;else controller?.unmount();
-  }catch(e){notice(e.message,true)}
+  }catch(e){if(ticket===view&&generation===serial)notice(e.message,true)}
+  }
 }
 function resultView(o){
   if(o.status==='pago' && o.id===checkoutId){quantity=0;checkoutId=null;sync()}
-  display(titles[o.status]||'Seu pedido',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${primary('Ver meus pedidos','orders')}`);
+  display(o.code && o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${primary('Ver meus pedidos','orders')}`);
+  if(o.status==='pendente'){
+    const ticket=view;
+    async function refresh(){
+      if(view!==ticket||!panel.open)return;
+      if(!document.hidden){try{const updated=await api('status',{id:o.id});
+        if(view!==ticket)return;
+        if(updated.status!=='pendente'||(!o.code&&updated.code)){resultView(updated);return}
+      }catch{/* A consulta seguinte retoma após uma falha de rede. */}}
+      if(view===ticket)setTimeout(refresh,6500);
+    }
+    setTimeout(refresh,6500);
+  }
 }
 async function orders(){
   if(!store.user){next='orders';auth();return}
@@ -82,7 +115,8 @@ document.addEventListener('click',async e=>{
  case 'login':case 'register':auth(button.dataset.action);break;case 'orders':await orders();break;
  case 'logout':await api('logout',{});store.user=null;address={};quote=null;checkoutId=null;next='';sync();panel.close();break;
  case 'demo':display('O livro em ação','<video controls playsinline autoplay preload="metadata" src="/assets/demo.mp4"></video>'+primary('Quero meu livro','buy'));break;
- case 'copy':await navigator.clipboard.writeText($('#pixCode').value);notice('Código Pix copiado.');break;
+ case 'clip':{const slug=button.dataset.clip;if(!Object.hasOwn(clipTitles,slug))break;display(clipTitles[slug],`<video controls playsinline autoplay preload="metadata" poster="/assets/clip-${slug}.webp" src="/assets/clip-${slug}.mp4"></video>`+primary('Quero meu livro','buy'));break}
+ case 'copy':{const input=$('#pixCode');try{await navigator.clipboard.writeText(input.value);notice('Código Pix copiado.')}catch{input.focus();input.select();notice(document.execCommand('copy')?'Código Pix copiado.':'Toque e segure para copiar o código selecionado.')}break}
  }
  }catch(err){notice(err.message,true)}finally{if(button.dataset.order)busy(button,false)}
 });

@@ -1,3 +1,4 @@
+import {verifyGladeSignature,gladePayment} from './gladepay.js';
 import {providers} from './payments.js';
 const encoder = new TextEncoder();
 const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2,'0')).join('');
@@ -24,26 +25,39 @@ async function shipping(raw) {
 }
 async function recordPayment(db,o,payment){
     if(String(payment.external_reference)!==o.id||Math.round(payment.transaction_amount*100)!==o.total||payment.currency_id!=='BRL'||!payment.id) fail('Não foi possível conferir o pagamento.',502);
-    const status=({approved:'pago',rejected:'recusado',cancelled:'cancelado',refunded:'estornado',charged_back:'contestado'})[payment.status]||'pendente';
-    await db.run('UPDATE orders SET payment=?, status=?,method=? WHERE id=? AND (payment IS NULL OR payment=?)',String(payment.id),status,payment.payment_method_id,o.id,String(payment.id));
+    if(o.payment && String(payment.id)!==o.payment)fail('Pagamento divergente.',409);
+    const status=({approved:'pago',rejected:'recusado',cancelled:'cancelado',refunded:'estornado',partially_refunded:'estorno_parcial',charged_back:'contestado'})[payment.status]||'pendente';
     const pix=payment.point_of_interaction?.transaction_data;
-    return {...expose(o),status,qr:status==='pendente'?pix?.qr_code_base64:undefined,code:status==='pendente'?pix?.qr_code:undefined};
+    if(pix?.qr_code) await db.run('UPDATE payment_attempts SET code=?,qr_url=? WHERE order_id=?',pix.qr_code,/^https:\/\//i.test(pix.qr_url||'')?pix.qr_url:null,o.id);
+    await db.run(`UPDATE orders SET payment=?,status=?,method=? WHERE id=? AND (payment IS NULL OR payment=?) AND
+      (status IN ('novo','pendente') OR status=? OR (status='pago' AND ? IN ('estorno_parcial','estornado','contestado')) OR (status='estorno_parcial' AND ?='estornado'))`,
+      String(payment.id),status,payment.payment_method_id,o.id,String(payment.id),status,status,status);
+    const current=await db.first('SELECT * FROM orders WHERE id=?',o.id);
+    if(current.payment!==String(payment.id))fail('Pagamento divergente.',409);
+    return paymentView(db,current,pix);
+}
+async function paymentView(db,o,pix){
+    if(o.status!=='pendente')return expose(o);
+    const cached=await db.first('SELECT code,qr_url FROM payment_attempts WHERE order_id=?',o.id);
+    return {...expose(o),qr:pix?.qr_code_base64,code:pix?.qr_code||cached?.code,qrUrl:cached?.qr_url};
+
 }
 export async function api(req,env,db,ip) {
  try {
   const path=new URL(req.url).pathname.slice(5),post=req.method==='POST';
   if(!post && req.method!=='GET') fail('Método inválido.',405);
-  if(post && req.headers.get('origin') && req.headers.get('origin')!==new URL(req.url).origin) fail('Origem inválida.',403);
-  let b={};
+  if(post && req.headers.get('origin') && ![new URL(req.url).origin,env.PUBLIC_ORIGIN && new URL(env.PUBLIC_ORIGIN).origin].includes(req.headers.get('origin'))) fail('Origem inválida.',403);
+  let b={},raw;
   if(post){if(!req.headers.get('content-type')?.startsWith('application/json')) fail('Envie JSON.',415);
-    const raw=await req.text();if(raw.length>16000) fail('Dados muito longos.',413);try{b=JSON.parse(raw)}catch{fail('Dados inválidos.')}}
+    raw=await req.text();if(raw.length>16000) fail('Dados muito longos.',413);try{b=JSON.parse(raw)}catch{fail('Dados inválidos.')}}
   const token=(req.headers.get('cookie')||'').match(/(?:^|;\s*)poulpy=([0-9a-f-]{36})/)?.[1];
   const session=token?await digest(token):'';
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
-  const provider=env.PAYMENT_PROVIDER||'mercadopago', adapter=providers[provider];
+  const provider=env.PIX_PROVIDER||'gladepay';
+  const card=providers.mercadopago.config(env),pixReady=Boolean(providers[provider]?.config(env).ready);
   const price=Number(env.BOOK_PRICE_CENTS||8990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
-  if(path==='store'&&!post) return json({price,user,provider,...(adapter?.config(env)||{ready:false})});
+  if(path==='store'&&!post) return json({price,user,ready:pixReady||card.ready,pixReady,cardReady:card.ready,publicKey:card.publicKey});
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
   if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
   if(['login','register'].includes(path)&&post) {
@@ -63,6 +77,13 @@ export async function api(req,env,db,ip) {
     const value=crypto.randomUUID();await db.run('DELETE FROM sessions WHERE expiry<?',now);
     await db.run('INSERT INTO sessions VALUES (?,?,?)',await digest(value),record.id,now+604800000);
     return json({name:record.name,email:record.email},200,{'Set-Cookie':cookie(value,604800)});
+  }
+  if(path==='notifications/gladepay'&&post){
+    if(!await verifyGladeSignature(env.GLADEPAY_WEBHOOK_SECRET,raw,req.headers.get('X-GladePay-Signature')))fail('Assinatura inválida.',401);
+    if(b.event!=='transaction.updated'||b.type!=='DEPOSIT')return json({ok:true});
+    const order=await db.first('SELECT o.* FROM orders o JOIN payment_attempts a ON a.order_id=o.id WHERE o.id=? AND a.gateway=?',field(b.reference),'gladepay');
+    if(!order)return json({ok:true});
+    await recordPayment(db,order,gladePayment(b,order));return json({ok:true});
   }
   if(path==='notifications/mercadopago'&&post){
     if(b.type!=='payment')return json({ok:true});
@@ -89,14 +110,32 @@ export async function api(req,env,db,ip) {
   if(['pay','status'].includes(path)&&post){
     const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
     if(!o) fail('Pedido não encontrado.',404);
-    const gateway=providers[o.provider];if(!gateway?.config(env).ready) fail('O pagamento estará disponível assim que a loja ativar o checkout.',503);
-    let payment;
-    try {
-      if(o.payment) payment=await gateway.read(env,o.payment);
-      else if(path==='pay') payment=await gateway.charge(env,o,user,b.form||{});
-      else return json(expose(o));
-    } catch(e){fail(e.message,502)}
-    return json(await recordPayment(db,o,payment));
+    const attempt=await db.first('SELECT * FROM payment_attempts WHERE order_id=?',o.id);
+    if(!o.payment && path==='status')return json(attempt?{...expose(o),status:'pendente'}:expose(o));
+    const pix=b.form?.payment_method_id==='pix';
+    const name=attempt?.gateway||(o.payment?o.provider:(pix?provider:'mercadopago'));
+    const gateway=providers[name];
+    if(!gateway?.config(env).ready){
+      if(path==='status')return json(await paymentView(db,o));
+      fail('Esta forma de pagamento está indisponível no momento.',503);
+    }
+    if(o.payment){
+      try{return json(await recordPayment(db,o,await gateway.read(env,o.payment,o)))}
+      catch{if(path==='status')return json(await paymentView(db,o));fail('Consulte o pagamento em Meus pedidos.',502)}
+    }
+    if(attempt && (name==='gladepay'||name!==(pix?provider:'mercadopago')))fail('O pagamento está sendo confirmado. Consulte Meus pedidos.',409);
+    const claim=crypto.randomUUID();
+    if(!attempt){
+      await db.run('INSERT INTO payment_attempts (order_id,claim,gateway) VALUES (?,?,?) ON CONFLICT(order_id) DO NOTHING',o.id,claim,name);
+      const lock=await db.first('SELECT claim FROM payment_attempts WHERE order_id=?',o.id);
+      if(lock.claim!==claim)fail('Já existe um pagamento em processamento.',409);
+    }
+    await db.run('UPDATE orders SET provider=? WHERE id=? AND payment IS NULL',name,o.id);
+    try{return json(await recordPayment(db,o,await gateway.charge(env,o,user,b.form||{})))}
+    catch(e){
+      if(e.declined && !attempt)await db.run('DELETE FROM payment_attempts WHERE order_id=? AND claim=?',o.id,claim);
+      fail(e.declined?e.message:'A confirmação está em andamento. Consulte Meus pedidos.',502);
+    }
   }
   fail('Recurso não encontrado.',404);
  } catch(e){return json({error:e.status?e.message:'Não foi possível concluir. Tente novamente.'},e.status||500)}

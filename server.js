@@ -15,7 +15,9 @@ http.createServer(async(req,res)=>{
  try{
  const url=new URL(req.url,'http://'+req.headers.host);
  if(url.pathname.startsWith('/api/')){
-  let body='';for await(const part of req){body+=part;if(body.length>16000){res.writeHead(413).end();return}}
+  const chunks=[];let length=0;
+  for await(const part of req){length+=part.length;if(length>16000){res.writeHead(413).end();return}chunks.push(part)}
+  const body=Buffer.concat(chunks).toString('utf8');
   const out=await api(new Request(url,{method:req.method,headers:req.headers,...(body&&{body})}),process.env,db,req.socket.remoteAddress);
   res.writeHead(out.status,Object.fromEntries(out.headers)).end(await out.text());return;
  }

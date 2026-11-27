@@ -12,15 +12,17 @@ Nesta pasta, copie `.env.example` para `.env` e execute `npm start`. Abra o ende
 
 ## Pagamento
 
-O adaptador incluído é o Mercado Pago. Configure `PAYMENT_PROVIDER=mercadopago`, `MP_PUBLIC_KEY` e `MP_ACCESS_TOKEN` da mesma conta e ambiente. Reinicie o servidor após editar o arquivo. Use as credenciais de teste e valide o checkout com a conta do vendedor antes de ativar cobranças reais. Para Pix, a conta precisa estar habilitada e ter chave Pix.
+### Pix
 
-O Payment Brick exibe Pix e cartão de crédito à vista. O provedor tokeniza o cartão no navegador. A chave secreta fica no servidor. Sem credenciais, o pedido pode ser salvo e retomado. O checkout só confirma a cobrança com resposta autenticada do provedor.
+Configure `PIX_PROVIDER=gladepay`, `GLADEPAY_API_KEY`, `GLADEPAY_WEBHOOK_SECRET` e a origem HTTPS da loja em `PUBLIC_ORIGIN`. No painel do provedor, cadastre `https://SEU-DOMINIO/api/notifications/gladepay` e copie o segredo de assinatura correspondente. O provedor precisa acessar essa rota sem login da hospedagem.
 
-Configure `PUBLIC_ORIGIN` com a origem HTTPS pública para receber notificações em `/api/notifications/mercadopago`. Ao receber uma notificação, o servidor consulta o pagamento diretamente no provedor e confere pedido, moeda e valor. A consulta em Meus pedidos também atualiza o estado.
+A loja envia o total e a referência do pedido ao endpoint de depósito e apresenta o QR Code e o Pix copia e cola. O comprador pode reabrir o QR em Pedidos. O webhook valida o HMAC-SHA256 sobre o corpo original com tolerância de cinco minutos e confere tipo, referência, identificador e valor. A consulta autenticada usa o identificador público. Em caso de timeout ao criar o Pix, confira a referência no painel e aguarde a notificação antes de criar outro pedido.
 
-### Outro provedor
+### Cartão
 
-Um novo gateway precisa de um adaptador para as APIs específicas dele. Registre no mapa `providers` em `payments.js` os métodos `config`, `charge` e `read`, normalizando a resposta de cobrança para o formato usado por `recordPayment`. Implemente `mount` em `public/gateways/<nome>.js` para renderizar o checkout tokenizado do provedor. O módulo recebe o total, a chave pública e a função de envio. Após integrar e testar o adaptador, selecione-o por `PAYMENT_PROVIDER`. ZucroPay depende de integração própria.
+Configure `MP_PUBLIC_KEY` e `MP_ACCESS_TOKEN` e habilite **3 parcelas sem acréscimo para o comprador** na conta recebedora do Mercado Pago. O formulário oferece exatamente três parcelas. O servidor consulta o plano de parcelamento e confere taxa zero e valor total antes de criar a cobrança. O SDK tokeniza o cartão no navegador.
+
+Reinicie o servidor após editar o ambiente. Valide os métodos com credenciais da loja antes da abertura de vendas.
 
 ## Hospedagem Sites
 

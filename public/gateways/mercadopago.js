@@ -13,7 +13,7 @@ export async function mount({element,publicKey,total,email,submit,report,isCurre
   const mp=new MercadoPago(publicKey,{locale:'pt-BR'});
   return mp.bricks().create('payment',element,{
     initialization:{amount:total/100,payer:{email}},
-    customization:{paymentMethods:{creditCard:'all',bankTransfer:['pix'],maxInstallments:1}},
-    callbacks:{onReady:()=>{},onError:()=>report('Confira os dados de pagamento.'),onSubmit:({formData})=>submit(formData)}
+    customization:{paymentMethods:{creditCard:'all',minInstallments:3,maxInstallments:3}},
+    callbacks:{onReady:()=>{},onError:()=>report('Confira os dados de pagamento.'),onSubmit:({formData},additional)=>submit({...formData,bin:additional?.bin})}
   });
 }

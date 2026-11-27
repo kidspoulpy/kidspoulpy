@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS payment_attempts (order_id TEXT PRIMARY KEY, claim TEXT NOT NULL, gateway TEXT NOT NULL, code TEXT, qr_url TEXT);
