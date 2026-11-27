@@ -55,7 +55,7 @@ export async function api(req,env,db,ip) {
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
   const provider=env.PIX_PROVIDER||'gladepay';
   const card=providers.mercadopago.config(env),pixReady=Boolean(providers[provider]?.config(env).ready);
-  const price=Number(env.BOOK_PRICE_CENTS||8990);
+  const price=Number(env.BOOK_PRICE_CENTS||4990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
   if(path==='store'&&!post) return json({price,user,ready:pixReady||card.ready,pixReady,cardReady:card.ready,publicKey:card.publicKey});
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
@@ -140,3 +140,4 @@ export async function api(req,env,db,ip) {
   fail('Recurso não encontrado.',404);
  } catch(e){return json({error:e.status?e.message:'Não foi possível concluir. Tente novamente.'},e.status||500)}
 }
+

@@ -8,7 +8,7 @@ Nesta pasta, copie `.env.example` para `.env` e execute `npm start`. Abra o ende
 
 ## Produto e frete
 
-`BOOK_PRICE_CENTS=8990` define o valor do exemplar em centavos. A loja busca cidade e UF pelo CEP no ViaCEP e aplica uma tarifa própria estável de R$ 4,01 a R$ 9,99 por município. O servidor reconfere endereço, quantidade e total ao criar o pedido.
+`BOOK_PRICE_CENTS=4990` define o valor do exemplar em centavos. A loja busca cidade e UF pelo CEP no ViaCEP e aplica uma tarifa própria estável de R$ 4,01 a R$ 9,99 por município. O servidor reconfere endereço, quantidade e total ao criar o pedido.
 
 ## Pagamento
 
@@ -31,3 +31,4 @@ Reinicie o servidor após editar o ambiente. Valide os métodos com credenciais 
 ## Imagens
 
 Mascote e vídeo fornecidos pela Poulpy. As imagens de páginas são quadros da demonstração. A foto da capa é do [Livro Inteligente de Aprendizagem Infantil](https://minikidsshop.com/products/livro-inteligente-de-aprendizagem-infantil).
+
