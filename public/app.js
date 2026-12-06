@@ -4,8 +4,18 @@ const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',curr
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let store = {price:4990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
 let address = {}, quote, next = '', checkoutId, brick, view=0;
+let checkoutEventId='';
 const clipTitles={letras:'O alfabeto ganha voz',animais:'Quem é esse bicho?',frutas:'Uma feira de descobertas'};
 const titles={estorno_parcial:'Estorno parcial',novo:'Aguardando pagamento',pendente:'Pagamento em análise',pago:'Pagamento aprovado',recusado:'Pagamento recusado',cancelado:'Pagamento cancelado',estornado:'Pagamento estornado',contestado:'Pagamento contestado'};
+const productId='poulpy-livro-sonoro';
+function metaTrack(event,params={},eventId){if(typeof window.fbq!=='function')return;eventId?window.fbq('track',event,params,{eventID:eventId}):window.fbq('track',event,params)}
+function metaProductParams(count=quantity){return {content_ids:[productId],content_name:'Livro Educativo Interativo Sonoro Poulpy',content_type:'product',value:store.price*count/100,currency:'BRL',num_items:count}}
+function metaOrderParams(order){return {...metaProductParams(order.quantity),value:order.total/100}}
+function metaPurchase(order){
+  const key='poulpy-meta-purchases';let ids=[];try{ids=JSON.parse(localStorage.getItem(key)||'[]')}catch{}
+  if(ids.includes(order.id))return;ids.push(order.id);try{localStorage.setItem(key,JSON.stringify(ids.slice(-100)))}catch{}
+  metaTrack('Purchase',metaOrderParams(order),order.id);
+}
 async function api(path,body){
   const res=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await res.json();if(!res.ok) throw Error(data.error||'Tente novamente.');return data;
@@ -14,7 +24,7 @@ function sync(){
   $('#count').textContent=quantity;localStorage.setItem('poulpy-cart',quantity);
   $('#price').textContent=money(store.price);$('#accountLabel').textContent=store.user?'Minha conta':'Entrar';
 }
-const ready=api('store').then(data=>{store=data;sync()}).catch(()=>{});sync();
+const ready=api('store').then(data=>{store=data;sync();metaTrack('ViewContent',metaProductParams(1))}).catch(()=>{});sync();
 function display(title,html){
   view++;brick?.unmount();brick=null;screen.innerHTML='<h2 id="dialogTitle">'+title+'</h2>'+html+'<p id="notice" role="status"></p>';
   panel.setAttribute('aria-labelledby','dialogTitle');if(!panel.open)panel.showModal();panel.scrollTop=0;
@@ -35,6 +45,7 @@ function account(){
 }
 function checkout(){
   if(!quantity){cart();return}
+  if(!checkoutEventId){checkoutEventId=crypto.randomUUID();metaTrack('InitiateCheckout',metaProductParams())}
   if(!store.user){next='checkout';auth('register');return}
   delivery();
 }
@@ -55,9 +66,9 @@ async function payment(o){
     $('#selectPix').classList.toggle('on',method==='pix');$('#selectCard').classList.toggle('on',method==='credit_card');const area=$('#methodBody');area.replaceChildren();notice('');
     if(method==='pix'){
       area.innerHTML='<p>Gere seu QR Code e pague no aplicativo do seu banco ou copie o código Pix.</p><button class="primary wide" type="button">Gerar Pix</button>';
-      area.querySelector('button').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};return;
+      area.querySelector('button').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{metaTrack('AddPaymentInfo',{...metaOrderParams(o),payment_method:'pix'});const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};return;
     }
-    area.innerHTML=`<form id="cardForm" data-order="${esc(o.id)}"><label>Número do cartão<input name="number" inputmode="numeric" autocomplete="cc-number" required minlength="13" maxlength="23"></label><label>Nome impresso no cartão<input name="holder_name" autocomplete="cc-name" required maxlength="100"></label><div class="line"><label>Validade (mês)<input name="exp_month" inputmode="numeric" autocomplete="cc-exp-month" required minlength="1" maxlength="2" placeholder="MM"></label><label>Ano<input name="exp_year" inputmode="numeric" autocomplete="cc-exp-year" required minlength="2" maxlength="4" placeholder="AAAA"></label></div><label>CVV<input name="cvv" inputmode="numeric" autocomplete="cc-csc" required minlength="3" maxlength="4"></label><p class="muted">Parcelamento em 3 vezes, sujeito às condições do cartão.</p><button class="primary wide">Pagar com cartão</button></form>`;
+    area.innerHTML=`<form id="cardForm" data-order="${esc(o.id)}" data-total="${o.total}" data-quantity="${o.quantity}"><label>Número do cartão<input name="number" inputmode="numeric" autocomplete="cc-number" required minlength="13" maxlength="23"></label><label>Nome impresso no cartão<input name="holder_name" autocomplete="cc-name" required maxlength="100"></label><div class="line"><label>Validade (mês)<input name="exp_month" inputmode="numeric" autocomplete="cc-exp-month" required minlength="1" maxlength="2" placeholder="MM"></label><label>Ano<input name="exp_year" inputmode="numeric" autocomplete="cc-exp-year" required minlength="2" maxlength="4" placeholder="AAAA"></label></div><label>CVV<input name="cvv" inputmode="numeric" autocomplete="cc-csc" required minlength="3" maxlength="4"></label><p class="muted">Parcelamento em 3 vezes, sujeito às condições do cartão.</p><button class="primary wide">Pagar com cartão</button></form>`;
   }
   $('#selectPix').onclick=()=>select('pix');$('#selectCard').onclick=()=>select('credit_card');select('pix');
 }
@@ -91,7 +102,7 @@ function tracker(o){
 function showTracking(o){display('Acompanhar pedido',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b></p>${tracker(o)}`)}
 async function trackOrder(id){const rows=await api('orders');const order=rows.find(item=>item.id===id);if(!order)throw Error('Pedido não encontrado.');showTracking(order)}
 function resultView(o){
-  if(o.status==='pago' && o.id===checkoutId){quantity=0;checkoutId=null;sync()}
+  if(o.status==='pago'){metaPurchase(o);if(o.id===checkoutId){quantity=0;checkoutId=null;checkoutEventId='';sync()}}
   display(o.code && o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${o.status==='pago'?`<button class="secondary wide" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}${primary('Ver meus pedidos','orders')}`);
   if(o.status==='pendente'){
     const ticket=view;
@@ -121,8 +132,8 @@ document.addEventListener('click',async e=>{
   if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);if(!o)throw Error('Pedido não encontrado.');await payment(o);return}
   const o=await api('status',{id});if(['novo','recusado','cancelado'].includes(o.status))await payment(o);else resultView(o);return}
  switch(button.dataset.action){
- case 'buy':quantity=Math.max(quantity,1);sync();cart();break;
- case 'minus':case 'plus':quantity=Math.max(0,Math.min(20,quantity+(button.dataset.action==='plus'?1:-1)));checkoutId=null;sync();cart();break;
+ case 'buy':if(!quantity){quantity=1;metaTrack('AddToCart',metaProductParams(1))}sync();cart();break;
+ case 'minus':case 'plus':{const delta=button.dataset.action==='plus'?1:-1,previous=quantity;quantity=Math.max(0,Math.min(20,quantity+delta));if(delta>0&&quantity>previous)metaTrack('AddToCart',metaProductParams(1));checkoutId=null;checkoutEventId='';sync();cart();break}
  case 'cart':cart();break;case 'checkout':checkout();break;case 'account':next='';account();break;
  case 'login':case 'register':auth(button.dataset.action);break;case 'orders':await orders();break;
  case 'logout':await api('logout',{});store.user=null;address={};quote=null;checkoutId=null;next='';sync();panel.close();break;
@@ -139,11 +150,12 @@ document.addEventListener('submit',async e=>{
  try{
   if(f.id==='authForm'){
     store.user=await api(f.dataset.mode,data);sync();if(ticket!==view)return;
+    if(f.dataset.mode==='register')metaTrack('CompleteRegistration');
     const destination=next;next='';if(destination==='checkout')checkout();else if(destination==='orders')await orders();else account();
   }
   if(f.id==='zipForm'){button.textContent='Calculando frete…';const q=await api('shipping',data);if(ticket!==view||f.elements.cep.value!==data.cep)return;quote=q;checkoutId=null;address={...q};addressFields();notice('Frete calculado.')}
   if(f.id==='addressForm'){const updated={...address,...data};if(JSON.stringify(updated)!==JSON.stringify(address))checkoutId=null;address=updated;checkoutId ||= crypto.randomUUID();const o=await api('orders',{id:checkoutId,address,quantity});if(ticket===view)await payment(o)}
-  if(f.id==='cardForm'){const card={number:data.number,holder_name:data.holder_name,exp_month:data.exp_month,exp_year:data.exp_year,cvv:data.cvv};const result=await api('pay',{id:f.dataset.order,form:{payment_method_id:'credit_card',installments:3,card,tracking:Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']))}});if(ticket===view)resultView(result)}
+  if(f.id==='cardForm'){metaTrack('AddPaymentInfo',{...metaOrderParams({total:Number(f.dataset.total),quantity:Number(f.dataset.quantity)}),payment_method:'credit_card'});const card={number:data.number,holder_name:data.holder_name,exp_month:data.exp_month,exp_year:data.exp_year,cvv:data.cvv};const result=await api('pay',{id:f.dataset.order,form:{payment_method_id:'credit_card',installments:3,card,tracking:Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']))}});if(ticket===view)resultView(result)}
  }catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false);if(f.id==='zipForm')button.textContent='Calcular frete'}
 });
 $('#close').onclick=()=>panel.close();panel.addEventListener('click',e=>{if(e.target===panel){const r=panel.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)panel.close()}});
