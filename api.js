@@ -86,8 +86,10 @@ async function paymentView(db,o,pix){
 }
 
 export async function api(req,env,db,ip) {
+ let path='unknown',stage='request';
  try {
-  const path=new URL(req.url).pathname.slice(5),post=req.method==='POST';
+  path=new URL(req.url).pathname.slice(5);const post=req.method==='POST';
+  stage='method-check';
   if(!post && req.method!=='GET') fail('Método inválido.',405);
   if(post && req.headers.get('origin')){
     const requestUrl=new URL(req.url),origin=req.headers.get('origin');
@@ -110,6 +112,7 @@ export async function api(req,env,db,ip) {
   let b={},raw;
   if(post){if(!req.headers.get('content-type')?.startsWith('application/json')) fail('Envie JSON.',415);
     raw=await req.text();if(raw.length>16000) fail('Dados muito longos.',413);try{b=JSON.parse(raw)}catch{fail('Dados inválidos.')}}
+  stage='session-read';
   const token=(req.headers.get('cookie')||'').match(/(?:^|;\s*)poulpy=([0-9a-f-]{36})/)?.[1];
   const session=token?await digest(token):'';
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
@@ -124,20 +127,24 @@ export async function api(req,env,db,ip) {
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
   if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
   if(['login','register'].includes(path)&&post) {
+    stage='auth-attempt-limit';
     const email=field(b.email,254).toLowerCase(),name=field(b.name,80),password=b.password;
     if(!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length>256) fail('Confira o e-mail e a senha.');
     if(path==='register' && (name.length<2||password.length<8)) fail('Informe seu nome e uma senha com pelo menos 8 caracteres.');
     const now=Date.now(),bucket=await digest(ip+'|'+path);
     await db.run('DELETE FROM attempts WHERE expiry<?',now);
-    await db.run('INSERT INTO attempts VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=count+1',bucket,now+600000);
+    await db.run('INSERT INTO attempts VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET count=attempts.count+1',bucket,now+600000);
     if((await db.first('SELECT count FROM attempts WHERE bucket=?',bucket)).count>35) fail('Aguarde alguns minutos para tentar novamente.',429);
+    stage='auth-user-lookup';
     let record=await db.first('SELECT * FROM users WHERE email=?',email);
     if(path==='register'){
       if(record) fail('Esse e-mail já tem cadastro. Entre para continuar.',409);
       const salt=crypto.randomUUID(),id=crypto.randomUUID(),hash=await passwordHash(password,salt);
+      stage='auth-user-create';
       await db.run('INSERT INTO users (id,name,email,salt,hash) VALUES (?,?,?,?,?)',id,name,email,salt,hash);record={id,name,email};
     } else if(await passwordHash(password,record?.salt||'invalid')!==record?.hash) fail('E-mail ou senha incorretos.',401);
     const value=crypto.randomUUID();await db.run('DELETE FROM sessions WHERE expiry<?',now);
+    stage='auth-session-create';
     await db.run('INSERT INTO sessions (token,uid,expiry) VALUES (?,?,?)',await digest(value),record.id,now+604800000);
     return json({name:record.name,email:record.email},200,{'Set-Cookie':cookie(value,604800)});
   }
@@ -205,5 +212,8 @@ export async function api(req,env,db,ip) {
     }
   }
   fail('Recurso não encontrado.',404);
- } catch(e){return json({error:e.status?e.message:'Não foi possível concluir. Tente novamente.'},e.status||500)}
+ } catch(e){
+   if(!e.status)console.error('[poulpy-api]',{path,stage,name:e?.name||'Error',code:e?.code||'UNKNOWN'});
+   return json({error:e.status?e.message:'Não foi possível concluir. Tente novamente.'},e.status||500);
+ }
 }
