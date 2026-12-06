@@ -12,7 +12,11 @@ async function request(env,path,{method='GET',body}={}){
   let payload={};try{payload=await response.json()}catch{}
   if(!response.ok||payload.success===false){
     const status=response.status===401?503:response.status;
-    ironFail(response.status===401?'Credencial ou configuração da IronPay inválida.':response.status===404?'Produto/oferta não encontrado na IronPay.':'A IronPay não aceitou a transação.',response.ok?422:status);
+    const raw=payload.message||payload.error||payload.errors||payload.data?.message;
+    const reason=typeof raw==='string'?raw:raw&&typeof raw==='object'?Object.entries(raw).map(([key,value])=>`${key}: ${Array.isArray(value)?value.join(', '):String(value)}`).join('; '):'';
+    const safeReason=reason.replace(/[\r\n\t]+/g,' ').slice(0,220);
+    console.error('[ironpay] rejected request',{status:response.status,reason:safeReason||undefined,requestId:response.headers.get('x-request-id')||undefined});
+    ironFail(response.status===401?'Credencial ou configuração da IronPay inválida.':response.status===404?'Produto/oferta não encontrado na IronPay.':response.status<500&&safeReason?`IronPay: ${safeReason}`:'A IronPay não aceitou a transação.',response.ok?422:status);
   }
   return payload;
 }
@@ -32,7 +36,7 @@ function normalize(payload,order,fallbackMethod='pix'){
     payment_method_id:String(data.payment_method||fallbackMethod),
     payer_email:data.customer?.email||null,
     product_hash:data.product?.hash||data.cart?.[0]?.product_hash||data.items?.[0]?.hash||null,
-    point_of_interaction:{transaction_data:{qr_code:pix.pix_qr_code||pix.qr_code||pix.copy_paste||null,qr_code_base64:pix.qr_code_base64||null,qr_url:pix.pix_url||null}}
+    point_of_interaction:{transaction_data:{qr_code:pix.pix_qr_code||pix.qr_code||pix.copy_paste||null,qr_code_base64:pix.pix_base64||pix.qr_code_base64||null,qr_url:pix.pix_url||null}}
   };
 }
 
@@ -49,8 +53,11 @@ export const ironPay={
     const origin=(env.PUBLIC_ORIGIN||'https://kidspoulpy.vercel.app').replace(/\/$/,'');
     const postback=new URL('/api/notifications/ironpay',origin);postback.searchParams.set('order_id',order.id);
     const tracking={};for(const key of ['src','utm_source','utm_medium','utm_campaign','utm_term','utm_content'])if(typeof form.tracking?.[key]==='string'&&form.tracking[key].length<=200)tracking[key]=form.tracking[key];
-    const cart=[{product_hash:env.IRONPAY_PRODUCT_HASH,title:'Livro Educativo Interativo Sonoro Poulpy',price:order.total,quantity:1,operation_type:1,tangible:true}];
-    const requestBody={amount:order.total,offer_hash:env.IRONPAY_OFFER_HASH,payment_method:method,customer:{name:user.name,email:user.email,phone_number:phone,document,street_name:address.street,number:address.number,complement:address.extra,neighborhood:address.district,city:address.city,state:address.state,zip_code:digits(address.cep)},cart,installments:method==='credit_card'?3:1,expire_in_days:1,transaction_origin:'api',tracking,postback_url:postback.toString(),...(card&&{card:{number:digits(card.number),holder_name:String(card.holder_name).trim().slice(0,100),exp_month:Number(card.exp_month),exp_year:Number(card.exp_year),cvv:String(card.cvv)}})};
+    const subtotal=order.total-order.shipping;
+    const unitPrice=subtotal/order.quantity;
+    if(!Number.isSafeInteger(unitPrice)||unitPrice<1||!Number.isSafeInteger(order.shipping)||order.shipping<0)ironFail('Não foi possível conferir o valor do pedido.',400);
+    const cart=[{product_hash:env.IRONPAY_PRODUCT_HASH,title:'Livro Educativo Interativo Sonoro Poulpy',price:unitPrice,quantity:order.quantity,operation_type:1,tangible:true}];
+    const requestBody={amount:order.total,amount_shipping:order.shipping,offer_hash:env.IRONPAY_OFFER_HASH,payment_method:method,customer:{name:user.name,email:user.email,phone_number:phone,document,street_name:address.street,number:address.number,complement:address.extra,neighborhood:address.district,city:address.city,state:address.state,zip_code:digits(address.cep)},cart,installments:method==='credit_card'?3:1,expire_in_days:1,transaction_origin:'api',tracking,postback_url:postback.toString(),...(card&&{card:{number:digits(card.number),holder_name:String(card.holder_name).trim().slice(0,100),exp_month:Number(card.exp_month),exp_year:Number(card.exp_year),cvv:String(card.cvv)}})};
     const response=await request(env,'/transactions',{method:'POST',body:requestBody});
     return normalize(response,order,method);
   },
