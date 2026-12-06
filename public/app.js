@@ -147,7 +147,9 @@ document.addEventListener('click',async e=>{
  }
  }catch(err){notice(err.message,true)}finally{if(button.dataset.order)busy(button,false)}
 });
-document.addEventListener('input',e=>{const input=e.target,mask=input.dataset.mask;if(mask){const start=input.selectionStart;input.value=mask==='cpf'?maskCPF(input.value):mask==='phone'?maskPhone(input.value):maskCEP(input.value);if(start!==null)input.setSelectionRange(Math.min(input.value.length,start+1),Math.min(input.value.length,start+1))}if(input.name==='cep'){address.cep=digits(input.value);quote=null;checkoutId=null;const area=$('#addressArea');if(area)area.innerHTML=''}});
+document.addEventListener('focusin',e=>{const input=e.target;if(input.dataset.mask)input.value=digits(input.value)});
+document.addEventListener('input',e=>{const input=e.target,mask=input.dataset.mask;if(mask){const max=mask==='cpf'?11:mask==='phone'?11:8;input.value=digits(input.value).slice(0,max)}if(input.name==='cep'){address.cep=digits(input.value);quote=null;checkoutId=null;const area=$('#addressArea');if(area)area.innerHTML=''}});
+document.addEventListener('focusout',e=>{const input=e.target,mask=input.dataset.mask,d=digits(input.value);if(!mask)return;if(mask==='cpf'&&d.length===11)input.value=maskCPF(d);else if(mask==='phone'&&(d.length===10||d.length===11))input.value=maskPhone(d);else if(mask==='cep'&&d.length===8)input.value=maskCEP(d)});
 document.addEventListener('submit',async e=>{
  const f=e.target;if(!['authForm','zipForm','addressForm','profileForm'].includes(f.id))return;
  e.preventDefault();const button=f.querySelector('[type=submit],button'),data=Object.fromEntries(new FormData(f)),ticket=view;busy(button,true);notice('');
