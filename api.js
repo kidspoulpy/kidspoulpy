@@ -145,7 +145,7 @@ export async function api(req,env,db,ip) {
   const token=(req.headers.get('cookie')||'').match(/(?:^|;\s*)poulpy=([0-9a-f-]{36})/)?.[1];
   const session=token?await digest(token):'';
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
-  const provider=env.PAYMENT_PROVIDER||'ironpay';
+  const provider=env.PAYMENT_PROVIDER||'cakto';
   const providerReady=Boolean(providers[provider]?.config(env).ready);
   const price=Number(env.BOOK_PRICE_CENTS||4990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
@@ -184,6 +184,26 @@ export async function api(req,env,db,ip) {
     if(!order)return json({ok:true});
     const payment=await providers.ironpay.read(env,id,order);
     if(!order.payment||order.payment===payment.id)await recordPayment(db,order,payment);
+    return json({ok:true});
+  }
+  if(path==='notifications/cakto'&&post){
+    if(!env.CAKTO_WEBHOOK_SECRET)return json({ok:false},503);
+    const timestamp=req.headers.get('x-cakto-timestamp')||'',signature=req.headers.get('x-cakto-signature')||'';
+    if(!/^\d{1,12}$/.test(timestamp)||Math.abs(Date.now()/1000-Number(timestamp))>300||!/^v1=[a-f0-9]{64}$/i.test(signature))return json({error:'Assinatura inválida.'},401);
+    const key=await crypto.subtle.importKey('raw',encoder.encode(env.CAKTO_WEBHOOK_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const expected=hex(await crypto.subtle.sign('HMAC',key,encoder.encode(`${timestamp}.${raw}`)));
+    const received=signature.slice(3).toLowerCase();let diff=received.length^expected.length;
+    for(let i=0;i<Math.max(received.length,expected.length);i++)diff|=(received.charCodeAt(i)||0)^(expected.charCodeAt(i)||0);
+    if(diff!==0)return json({error:'Assinatura inválida.'},401);
+    const event=field(b.event,100),items=Array.isArray(b.data)?b.data:[b.data||{}];
+    if(!['purchase_approved','payment.approved','purchase_refunded','purchase_chargeback','purchase_canceled','purchase_cancelled'].includes(event))return json({ok:true});
+    for(const item of items){
+      const id=field(item.id,120);if(!id)continue;
+      const order=await db.first('SELECT * FROM orders WHERE payment=? AND provider=?',id,'cakto');
+      if(!order)continue;
+      const payment=await providers.cakto.read(env,id,order);
+      await recordPayment(db,order,payment);
+    }
     return json({ok:true});
   }
   if(!user) fail('Entre na sua conta para continuar.',401);
@@ -248,7 +268,7 @@ export async function api(req,env,db,ip) {
       if(lock.claim!==claim)fail('Já existe um pagamento em processamento.',409);
     }
     await db.run('UPDATE orders SET provider=? WHERE id=? AND payment IS NULL',name,o.id);
-    try{return json(await recordPayment(db,o,await gateway.charge(env,o,user,b.form||{})))}
+    try{return json(await recordPayment(db,o,await gateway.charge(env,o,user,b.form||{},db,ip)))}
     catch(e){
       if(e.declined && !attempt)await db.run('DELETE FROM payment_attempts WHERE order_id=? AND claim=?',o.id,claim);
       fail(e.declined?e.message:'A confirmação está em andamento. Consulte Meus pedidos.',502);

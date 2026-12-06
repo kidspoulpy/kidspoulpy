@@ -74,7 +74,8 @@ async function payment(o){
   if(!store.ready){notice('O pagamento ainda está sendo configurado. Seu pedido ficou salvo em Meus pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
   const container=$('#paymentBrick');container.innerHTML='<p>Pix · valor total do pedido, com frete</p><button id="generatePix" class="primary wide" type="button">Gerar QR Code Pix</button>';
   const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
-  $('#generatePix').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{metaTrack('AddPaymentInfo',{...metaOrderParams(o),payment_method:'pix'});const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};
+  let fingerprint=localStorage.getItem('poulpy-fingerprint');if(!fingerprint){fingerprint='fp_'+crypto.randomUUID();localStorage.setItem('poulpy-fingerprint',fingerprint)}
+  $('#generatePix').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{metaTrack('AddPaymentInfo',{...metaOrderParams(o),payment_method:'pix'});const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking,fingerprint}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};
 }
 const deliverySteps=[
   'saiu_loja','chegou_correio','em_preparacao','saiu_entrega_1',
