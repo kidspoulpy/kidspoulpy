@@ -39,3 +39,22 @@ O servidor Node local usa PostgreSQL do Supabase. Configure `SUPABASE_URL`, `SUP
 Aplique o esquema com `node --env-file=.env supabase/apply.mjs`. As migrações criam usuários e hashes de senha, sessões, pedidos, tentativas de login e pagamentos, com chaves estrangeiras, índices, restrições e RLS. O servidor usa a conexão PostgreSQL para todas as operações de conta, checkout, pedidos, pagamentos e rastreamento.
 
 As chaves secretas são exclusivas do servidor. Nunca use `SUPABASE_SECRET_KEY` no navegador.
+## Vercel deployment
+
+Import this GitHub repository into Vercel with the Root Directory set to `loja` if the repository contains the parent folder, or to `.` if `loja` itself is the repository root. Vercel serves the storefront from `public/` and routes `/api/*` to the Node serverless function.
+
+Add these variables in Vercel Project Settings → Environment Variables, for Production and Preview as needed:
+
+- `DATABASE_URL` — Supabase Session Pooler connection string, using the database password.
+- `SUPABASE_URL`
+- `SUPABASE_PUBLISHABLE_KEY`
+- `SUPABASE_SECRET_KEY` — server-side only.
+- `BOOK_PRICE_CENTS`
+- `PIX_PROVIDER`
+- `GLADEPAY_API_KEY`
+- `GLADEPAY_WEBHOOK_SECRET`
+- `MP_PUBLIC_KEY`
+- `MP_ACCESS_TOKEN`
+- `PUBLIC_ORIGIN` — the deployed HTTPS origin, used by payment notifications.
+
+Never add `.env` to GitHub. After configuring Vercel variables, deploy the `main` branch. Apply database migrations separately with `node --env-file=.env supabase/apply.mjs` from a trusted local environment.
