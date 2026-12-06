@@ -2,6 +2,11 @@ const $ = selector => document.querySelector(selector);
 const panel = $('#panel'), screen = $('#screen');
 const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const digits = value => String(value||'').replace(/\D/g,'');
+function maskCPF(value){return digits(value).slice(0,11).replace(/(\d{3})(\d)/,'$1.$2').replace(/(\d{3})(\d)/,'$1.$2').replace(/(\d{3})(\d{1,2})$/,'$1-$2')}
+function maskPhone(value){const d=digits(value).slice(0,11);return d.length>10?d.replace(/(\d{2})(\d{5})(\d{0,4})/,'($1) $2-$3'):d.replace(/(\d{2})(\d{4})(\d{0,4})/,'($1) $2-$3')}
+function maskCEP(value){return digits(value).slice(0,8).replace(/(\d{5})(\d)/,'$1-$2')}
+function validCPF(value){const d=digits(value);if(d.length!==11||/^([0-9])\1{10}$/.test(d))return false;for(let n=9;n<=10;n++){let sum=0;for(let i=0;i<n;i++)sum+=Number(d[i])*(n+1-i);let check=sum*10%11;if(check===10)check=0;if(check!==Number(d[n]))return false}return true}
 let store = {price:4990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
 let address = {}, quote, next = '', checkoutId, brick, view=0;
 let checkoutEventId='';
@@ -41,7 +46,13 @@ function auth(mode='login'){
 }
 function account(){
   if(!store.user){auth();return}
-  display('Minha conta',`<p><strong>${esc(store.user.name)}</strong><br>${esc(store.user.email)}</p>${primary('Meus pedidos','orders')}<button class="secondary wide" data-action="logout">Sair da conta</button>`);
+  display('Minha conta',`<section class="accountHero"><span class="accountAvatar">${esc(store.user.name.slice(0,1).toUpperCase())}</span><div><small>CONTA POULPY</small><h3>${esc(store.user.name)}</h3><p>${esc(store.user.email)}</p></div></section><div class="accountLinks"><button class="accountTile" data-action="orders"><span>📦</span><b>Histórico de compras</b><small>Acompanhe pagamentos e entregas</small></button><button class="accountTile" data-action="settings"><span>👤</span><b>Perfil e endereço</b><small>CPF, telefone e dados de entrega</small></button></div><button class="secondary wide" data-action="logout">Sair da conta</button>`);
+}
+async function profileSettings(){
+  if(!store.user){auth();return}
+  display('Perfil e endereço','<p class="loading">Carregando suas informações…</p>');const ticket=view;
+  const p=await api('profile');if(view!==ticket)return;
+  display('Perfil e endereço',`<p class="muted">Salve seus dados uma vez para preencher a próxima compra mais rápido.</p><form id="profileForm"><label>Nome completo<input name="name" value="${esc(p.name)}" autocomplete="name" required minlength="2" maxlength="80"></label><label>E-mail<input value="${esc(p.email)}" disabled autocomplete="email"></label><div class="pair"><label>Celular com DDD<input name="phone" data-mask="phone" inputmode="tel" value="${esc(maskPhone(p.phone))}" autocomplete="tel" placeholder="(11) 99999-9999" required></label><label>CPF<input name="document" data-mask="cpf" inputmode="numeric" value="${esc(maskCPF(p.document))}" autocomplete="off" placeholder="000.000.000-00" required></label></div><label>CEP<input name="cep" data-mask="cep" inputmode="numeric" value="${esc(maskCEP(p.cep))}" autocomplete="postal-code" placeholder="00000-000" required></label><label>Rua ou avenida<input name="street" value="${esc(p.street)}" autocomplete="address-line1" required></label><div class="pair"><label>Número<input name="number" value="${esc(p.number)}" required maxlength="15"></label><label>Bairro<input name="district" value="${esc(p.district)}" required></label></div><label>Complemento (opcional)<input name="extra" value="${esc(p.extra)}" autocomplete="address-line2"></label>${p.city?`<p class="muted">${esc(p.city)} · ${esc(p.state)}</p>`:''}<button class="primary wide">Salvar perfil</button></form>`);
 }
 function checkout(){
   if(!quantity){cart();return}
@@ -50,12 +61,13 @@ function checkout(){
   delivery();
 }
 function delivery(){
-  display('Entrega',`<form id="zipForm"><label>CEP de entrega<input name="cep" inputmode="numeric" autocomplete="postal-code" placeholder="00000-000" maxlength="9" required pattern="[0-9]{5}-?[0-9]{3}" value="${esc(address.cep)}"></label><button class="secondary" type="submit">Calcular frete</button></form><div id="addressArea"></div>`);
-  if(quote) addressFields();
+  display('Entrega',`<form id="zipForm"><label>CEP de entrega<input name="cep" data-mask="cep" inputmode="numeric" autocomplete="postal-code" placeholder="00000-000" maxlength="9" required pattern="[0-9]{5}-?[0-9]{3}" value="${esc(maskCEP(address.cep))}"></label><button class="secondary" type="submit">Calcular frete</button></form><div id="addressArea"></div>`);
+  const ticket=view;if(quote)addressFields();
+  else if(store.user&&!address.cep)(async()=>{try{const p=await api('profile');if(view!==ticket||!p.cep||address.cep)return;const q=await api('shipping',{cep:p.cep});if(view!==ticket)return;address={...p,...q};quote=q;const input=$('#zipForm [name="cep"]');if(input)input.value=maskCEP(p.cep);addressFields()}catch{}})();
 }
 function addressFields(){
-  const inputs=[['phone','Celular com DDD','tel'],['document','CPF ou CNPJ','off'],['street','Rua ou avenida','address-line1'],['number','Número','off'],['district','Bairro','off'],['extra','Complemento (opcional)','address-line2']];
-  $('#addressArea').innerHTML=`<p>${esc(quote.city)} · ${esc(quote.state)} <b> · Frete ${money(quote.fee)}</b></p><form id="addressForm">${inputs.map(([key,label,auto])=>`<label>${label}<input name="${key}" value="${esc(address[key])}" maxlength="${key==='document'?18:key==='phone'?20:120}" autocomplete="${auto}" ${['phone','document'].includes(key)?'inputmode="numeric"':''} ${key==='extra'?'':'required'}></label>`).join('')}<div class="line"><span>Total com frete</span><strong>${money(store.price*quantity+quote.fee)}</strong></div><button class="primary">Ir para pagamento</button></form>`;
+  const inputs=[['phone','Celular com DDD','tel','phone'],['document','CPF','off','cpf'],['street','Rua ou avenida','address-line1',''],['number','Número','off',''],['district','Bairro','off',''],['extra','Complemento (opcional)','address-line2','']];
+  $('#addressArea').innerHTML=`<p>${esc(quote.city)} · ${esc(quote.state)} <b> · Frete ${money(quote.fee)}</b></p><form id="addressForm">${inputs.map(([key,label,auto,mask])=>`<label>${label}<input name="${key}" value="${esc(mask==='phone'?maskPhone(address[key]):mask==='cpf'?maskCPF(address[key]):address[key])}" maxlength="${mask==='cpf'?14:mask==='phone'?15:120}" autocomplete="${auto}" ${mask?`data-mask="${mask}" inputmode="numeric"`:''} ${key==='extra'?'':'required'}></label>`).join('')}<div class="line"><span>Total com frete</span><strong>${money(store.price*quantity+quote.fee)}</strong></div><button class="primary">Ir para pagamento</button></form>`;
 }
 async function payment(o){
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
@@ -89,7 +101,7 @@ function tracker(o){
  const labels=deliveryLabels(o);
  const current=Math.max(0,deliverySteps.indexOf(o.deliveryStatus||deliverySteps[0]));
  const pct=Math.round(current/(deliverySteps.length-1)*100);
- return `<section class="tracking"><div class="tracking-head"><div><small>ACOMPANHAMENTO</small><h3>Seu pedido está: ${labels[current]}</h3></div><span class="tracking-icon">▰</span></div><div class="track-progress" role="progressbar" aria-label="Progresso do pedido" aria-valuemin="1" aria-valuemax="${deliverySteps.length}" aria-valuenow="${current+1}"><span style="width:${pct}%"></span></div><ol class="track-steps">${labels.map((label,index)=>`<li class="${index<current?'done':index===current?'current':''}"><span></span><div><b>${label}</b><small>${index<current?'Etapa concluída':index===current?'Atualização confirmada':'Aguardando atualização'}</small></div></li>`).join('')}</ol><p class="track-note">Cada etapa avança a cada 24 horas.</p></section>`;
+ return `<section class="tracking"><div class="tracking-head"><div><small>ACOMPANHAMENTO</small><h3>Seu pedido está: ${labels[current]}</h3></div><span class="tracking-icon">▰</span></div><div class="track-progress" role="progressbar" aria-label="Progresso do pedido" aria-valuemin="1" aria-valuemax="${deliverySteps.length}" aria-valuenow="${current+1}"><span style="width:${pct}%"></span></div><ol class="track-steps">${labels.map((label,index)=>`<li class="${index<current?'done':index===current?'current':''}"><span></span><div><b>${label}</b><small>${index<current?'Etapa concluída':index===current?'Etapa atual':'Próxima etapa'}</small></div></li>`).join('')}</ol><p class="track-note">Acompanhe por aqui cada atualização da entrega.</p></section>`;
 }
 function showTracking(o){display('Acompanhar pedido',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b></p>${tracker(o)}`)}
 async function trackOrder(id){const rows=await api('orders');const order=rows.find(item=>item.id===id);if(!order)throw Error('Pedido não encontrado.');showTracking(order)}
@@ -113,7 +125,7 @@ async function orders(){
   if(!store.user){next='orders';auth();return}
   display('Meus pedidos','<p class="loading">Carregando pedidos…</p>');const ticket=view;
   const rows=await api('orders');if(view!==ticket)return;
-  display('Meus pedidos',rows.length?rows.map(o=>`<div class="order"><div class="line"><b>#${esc(o.id.slice(0,8).toUpperCase())}</b><span>${money(o.total)}</span></div><p>${o.quantity} livro(s) · ${new Date(o.created).toLocaleDateString('pt-BR')}</p><p>${titles[o.status]||'Em análise'}</p>${['novo','pendente','recusado','cancelado'].includes(o.status)?`<button class="secondary" data-order="${esc(o.id)}">${['recusado','cancelado'].includes(o.status)?'Tentar novamente':o.status==='novo'?'Abrir pagamento':'Consultar pagamento'}</button>`:''}${o.status==='pago'?`<button class="secondary" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}</div>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
+  display('Meus pedidos',rows.length?`<p class="muted">Seu histórico de compras e as atualizações de cada pedido.</p>`+rows.map(o=>`<article class="order orderCard"><div class="orderTop"><div><small>POULPY · ${new Date(o.created).toLocaleDateString('pt-BR')}</small><h3>Pedido #${esc(o.id.slice(0,8).toUpperCase())}</h3></div><span class="orderStatus ${o.status==='pago'?'isPaid':''}">${titles[o.status]||'Em análise'}</span></div><div class="orderProduct"><img src="/assets/livro.webp" alt=""><div><b>Livro Educativo Interativo Sonoro</b><small>${o.quantity} unidade(s) · Frete ${money(o.shipping)}</small></div><strong>${money(o.total)}</strong></div>${o.status==='pago'?`<div class="orderMiniProgress"><span style="width:${Math.round(Math.max(0,deliverySteps.indexOf(o.deliveryStatus||deliverySteps[0]))/(deliverySteps.length-1)*100)}%"></span></div><button class="secondary wide" data-track="${esc(o.id)}">Acompanhar entrega</button>`:''}${['novo','pendente','recusado','cancelado'].includes(o.status)?`<button class="secondary wide" data-order="${esc(o.id)}">${['recusado','cancelado'].includes(o.status)?'Tentar novamente':o.status==='novo'?'Continuar pagamento':'Consultar pagamento'}</button>`:''}</article>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
 }
 document.addEventListener('click',async e=>{
  const button=e.target.closest('[data-action],[data-order],[data-track]');if(!button)return;
@@ -127,7 +139,7 @@ document.addEventListener('click',async e=>{
  case 'buy':if(!quantity){quantity=1;metaTrack('AddToCart',metaProductParams(1))}sync();cart();break;
  case 'minus':case 'plus':{const delta=button.dataset.action==='plus'?1:-1,previous=quantity;quantity=Math.max(0,Math.min(20,quantity+delta));if(delta>0&&quantity>previous)metaTrack('AddToCart',metaProductParams(1));checkoutId=null;checkoutEventId='';sync();cart();break}
  case 'cart':cart();break;case 'checkout':checkout();break;case 'account':next='';account();break;
- case 'login':case 'register':auth(button.dataset.action);break;case 'orders':await orders();break;
+ case 'login':case 'register':auth(button.dataset.action);break;case 'orders':await orders();break;case 'settings':await profileSettings();break;
  case 'logout':await api('logout',{});store.user=null;address={};quote=null;checkoutId=null;next='';sync();panel.close();break;
  case 'demo':display('O livro em ação','<video controls playsinline autoplay preload="metadata" src="/assets/demo.mp4"></video>'+primary('Quero meu livro','buy'));break;
  case 'clip':{const slug=button.dataset.clip;if(!Object.hasOwn(clipTitles,slug))break;display(clipTitles[slug],`<video controls playsinline autoplay preload="metadata" poster="/assets/clip-${slug}.webp" src="/assets/clip-${slug}.mp4"></video>`+primary('Quero meu livro','buy'));break}
@@ -135,9 +147,9 @@ document.addEventListener('click',async e=>{
  }
  }catch(err){notice(err.message,true)}finally{if(button.dataset.order)busy(button,false)}
 });
-document.addEventListener('input',e=>{if(e.target.name==='cep'){address.cep=e.target.value;quote=null;checkoutId=null;$('#addressArea').innerHTML=''}});
+document.addEventListener('input',e=>{const input=e.target,mask=input.dataset.mask;if(mask){const start=input.selectionStart;input.value=mask==='cpf'?maskCPF(input.value):mask==='phone'?maskPhone(input.value):maskCEP(input.value);if(start!==null)input.setSelectionRange(Math.min(input.value.length,start+1),Math.min(input.value.length,start+1))}if(input.name==='cep'){address.cep=digits(input.value);quote=null;checkoutId=null;const area=$('#addressArea');if(area)area.innerHTML=''}});
 document.addEventListener('submit',async e=>{
- const f=e.target;if(!['authForm','zipForm','addressForm'].includes(f.id))return;
+ const f=e.target;if(!['authForm','zipForm','addressForm','profileForm'].includes(f.id))return;
  e.preventDefault();const button=f.querySelector('[type=submit],button'),data=Object.fromEntries(new FormData(f)),ticket=view;busy(button,true);notice('');
  try{
   if(f.id==='authForm'){
@@ -145,8 +157,9 @@ document.addEventListener('submit',async e=>{
     if(f.dataset.mode==='register')metaTrack('CompleteRegistration');
     const destination=next;next='';if(destination==='checkout')checkout();else if(destination==='orders')await orders();else account();
   }
-  if(f.id==='zipForm'){button.textContent='Calculando frete…';const q=await api('shipping',data);if(ticket!==view||f.elements.cep.value!==data.cep)return;quote=q;checkoutId=null;address={...q};addressFields();notice('Frete calculado.')}
-  if(f.id==='addressForm'){const updated={...address,...data};if(JSON.stringify(updated)!==JSON.stringify(address))checkoutId=null;address=updated;checkoutId ||= crypto.randomUUID();const o=await api('orders',{id:checkoutId,address,quantity});if(ticket===view)await payment(o)}
+  if(f.id==='zipForm'){data.cep=digits(data.cep);button.textContent='Calculando frete…';const q=await api('shipping',data);if(ticket!==view||digits(f.elements.cep.value)!==data.cep)return;quote=q;checkoutId=null;address={...address,...q};addressFields();notice('Frete calculado.')}
+  if(f.id==='addressForm'){data.phone=digits(data.phone);data.document=digits(data.document);if(!validCPF(data.document))throw Error('Confira o CPF informado.');const updated={...address,...data};if(JSON.stringify(updated)!==JSON.stringify(address))checkoutId=null;address=updated;checkoutId ||= crypto.randomUUID();const o=await api('orders',{id:checkoutId,address,quantity});if(ticket===view)await payment(o)}
+  if(f.id==='profileForm'){data.phone=digits(data.phone);data.document=digits(data.document);data.cep=digits(data.cep);if(!validCPF(data.document))throw Error('Confira o CPF informado.');const saved=await api('profile',data);store.user.name=saved.name;address={...saved};quote=null;sync();if(ticket===view){notice('Perfil e endereço salvos com segurança.');setTimeout(()=>{if(view===ticket)profileSettings()},500)}}
  }catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false);if(f.id==='zipForm')button.textContent='Calcular frete'}
 });
 $('#close').onclick=()=>panel.close();panel.addEventListener('click',e=>{if(e.target===panel){const r=panel.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)panel.close()}});

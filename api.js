@@ -9,6 +9,20 @@ async function passwordHash(password,salt) {
 const fail = (msg,status=400) => {throw Object.assign(new Error(msg),{status})};
 const json = (body,status=200,headers={}) => Response.json(body,{status,headers:{'Cache-Control':'no-store',...headers}});
 const field = (v,max=120) => typeof v==='string' ? v.trim().slice(0,max) : '';
+const digits = value => String(value||'').replace(/\D/g,'');
+function validCPF(value){
+  const cpf=digits(value);
+  if(!/^\d{11}$/.test(cpf)||/^([0-9])\1{10}$/.test(cpf))return false;
+  for(let length=9;length<=10;length++){
+    let sum=0;for(let i=0;i<length;i++)sum+=Number(cpf[i])*(length+1-i);
+    let check=(sum*10)%11;if(check===10)check=0;if(check!==Number(cpf[length]))return false;
+  }
+  return true;
+}
+const validPhone=value=>{
+  const phone=digits(value),ddd=phone.slice(0,2);
+  return ['11','12','13','14','15','16','17','18','19','21','22','24','27','28','31','32','33','34','35','37','38','41','42','43','44','45','46','47','48','49','51','53','54','55','61','62','63','64','65','66','67','68','69','71','73','74','75','77','79','81','82','83','84','85','86','87','88','89','91','92','93','94','95','96','97','98','99'].includes(ddd)&&((phone.length===11&&phone[2]==='9')||(phone.length===10&&/[2-5]/.test(phone[2]||'')));
+};
 
 // ─── Shipping step progression ───────────────────────────────────────────────
 // 11 steps, one per 24 h. The last step ('entregue') is the final state.
@@ -173,6 +187,24 @@ export async function api(req,env,db,ip) {
     return json({ok:true});
   }
   if(!user) fail('Entre na sua conta para continuar.',401);
+  if(path==='profile'&&!post){
+    const profile=await db.first('SELECT phone,document,cep,street,number,district,extra,city,state FROM user_profiles WHERE user_id=?',user.id);
+    return json({name:user.name,email:user.email,...(profile||{phone:'',document:'',cep:'',street:'',number:'',district:'',extra:'',city:'',state:''})});
+  }
+  if(path==='profile'&&post){
+    const name=field(b.name,80),phone=digits(b.phone),document=digits(b.document),cep=digits(b.cep);
+    if(name.length<2)fail('Informe seu nome completo.');
+    if(!validPhone(phone))fail('Informe um telefone válido com DDD.');
+    if(!validCPF(document))fail('Informe um CPF válido.');
+    if(!/^\d{8}$/.test(cep))fail('Informe um CEP com oito dígitos.');
+    const place=await shipping(cep),street=field(b.street),number=field(b.number,15),district=field(b.district),extra=field(b.extra);
+    if(!street||!number||!district)fail('Complete rua, número e bairro.');
+    await db.run('UPDATE users SET name=? WHERE id=?',name,user.id);
+    await db.run(`INSERT INTO user_profiles (user_id,phone,document,cep,street,number,district,extra,city,state,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET phone=EXCLUDED.phone,document=EXCLUDED.document,cep=EXCLUDED.cep,street=EXCLUDED.street,number=EXCLUDED.number,district=EXCLUDED.district,extra=EXCLUDED.extra,city=EXCLUDED.city,state=EXCLUDED.state,updated_at=EXCLUDED.updated_at`,
+      user.id,phone,document,cep,street,number,district,extra,place.city,place.state,new Date().toISOString());
+    return json({name,email:user.email,phone,document,cep,street,number,district,extra,city:place.city,state:place.state});
+  }
   if(path==='shipping'&&post) return json(await shipping(b.cep));
   if(path==='orders'&&!post) return json((await db.all('SELECT * FROM orders WHERE uid=? ORDER BY created DESC',user.id)).map(expose));
   if(path==='orders'&&post){
@@ -180,8 +212,14 @@ export async function api(req,env,db,ip) {
     const a=b.address||{},q=await shipping(a.cep);
     const address={...q,street:field(a.street),district:field(a.district),number:field(a.number,15),extra:field(a.extra)};
     if(!address.street||!address.number||!address.district) fail('Complete o endereço de entrega.');
+    if(!validPhone(a.phone))fail('Informe um telefone válido com DDD.');
+    if(!validCPF(a.document))fail('Informe um CPF válido.');
+    address.phone=digits(a.phone);address.document=digits(a.document);
     if(!/^[0-9a-f-]{36}$/.test(b.id||'')) fail('Identificador inválido.');
     const orderProvider=provider;
+    await db.run(`INSERT INTO user_profiles (user_id,phone,document,cep,street,number,district,extra,city,state,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET phone=EXCLUDED.phone,document=EXCLUDED.document,cep=EXCLUDED.cep,street=EXCLUDED.street,number=EXCLUDED.number,district=EXCLUDED.district,extra=EXCLUDED.extra,city=EXCLUDED.city,state=EXCLUDED.state,updated_at=EXCLUDED.updated_at`,
+      user.id,address.phone,address.document,address.cep,address.street,address.number,address.district,address.extra,address.city,address.state,new Date().toISOString());
     await db.run('INSERT INTO orders(id,uid,quantity,total,shipping,address,created,provider) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',b.id,user.id,b.quantity,price*b.quantity+q.fee,q.fee,JSON.stringify(address),new Date().toISOString(),orderProvider);
     const saved=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
     if(!saved) fail('Pedido inválido.');return json(expose(saved));
