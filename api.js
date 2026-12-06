@@ -135,10 +135,10 @@ export async function api(req,env,db,ip) {
     if(path==='register'){
       if(record) fail('Esse e-mail já tem cadastro. Entre para continuar.',409);
       const salt=crypto.randomUUID(),id=crypto.randomUUID(),hash=await passwordHash(password,salt);
-      await db.run('INSERT INTO users VALUES (?,?,?,?,?)',id,name,email,salt,hash);record={id,name,email};
+      await db.run('INSERT INTO users (id,name,email,salt,hash) VALUES (?,?,?,?,?)',id,name,email,salt,hash);record={id,name,email};
     } else if(await passwordHash(password,record?.salt||'invalid')!==record?.hash) fail('E-mail ou senha incorretos.',401);
     const value=crypto.randomUUID();await db.run('DELETE FROM sessions WHERE expiry<?',now);
-    await db.run('INSERT INTO sessions VALUES (?,?,?)',await digest(value),record.id,now+604800000);
+    await db.run('INSERT INTO sessions (token,uid,expiry) VALUES (?,?,?)',await digest(value),record.id,now+604800000);
     return json({name:record.name,email:record.email},200,{'Set-Cookie':cookie(value,604800)});
   }
   if(path==='notifications/ironpay'&&post){
