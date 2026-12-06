@@ -12,9 +12,9 @@ Nesta pasta, copie `.env.example` para `.env`, preencha `DATABASE_URL` e as vari
 
 ## Checkout IronPay
 
-`IRONPAY_CHECKOUT_URL` aponta para o checkout hospedado da oferta Poulpy. A loja salva o pedido e o endereço no Supabase antes de redirecionar. O método e o parcelamento exibidos dependem da configuração da oferta no painel IronPay. O link conferido oferece Pix.
+A loja gera o Pix pelo servidor IronPay e mostra o QR Code no próprio checkout. Enviamos o total do pedido em centavos, incluindo frete, então o valor cobrado coincide com o valor salvo no pedido. `IRONPAY_API_TOKEN`, `IRONPAY_PRODUCT_HASH` e `IRONPAY_OFFER_HASH` precisam estar válidos. A oferta hospedada `https://go.ironpayapp.com.br/lvtkylhmzm` cobra um valor fixo e não é usada para pedidos com frete variável.
 
-Para confirmar pagamentos e atualizar automaticamente o rastreamento, a integração direta requer uma credencial de API válida, o hash interno do produto e o webhook configurado. O link público identifica a oferta, mas não fornece esses dados. Não considere um pedido pago apenas porque o comprador voltou à loja.
+O postback da IronPay deve apontar para `https://SEU-DOMINIO/api/notifications/ironpay`; o servidor confirma a transação pela API autenticada antes de atualizar o pedido. A interface própria oferece Pix. O link hospedado conferido também mostra Pix.
 
 ## Imagens
 

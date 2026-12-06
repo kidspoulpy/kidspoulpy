@@ -133,12 +133,9 @@ export async function api(req,env,db,ip) {
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
   const provider=env.PAYMENT_PROVIDER||'ironpay';
   const providerReady=Boolean(providers[provider]?.config(env).ready);
-  const checkoutUrl=env.IRONPAY_CHECKOUT_URL||'https://go.ironpayapp.com.br/lvtkylhmzm';
-  const checkoutSelected=provider==='ironpay';
-  const checkoutReady=checkoutSelected&&/^https:\/\/go\.ironpayapp\.com\.br\//i.test(checkoutUrl);
   const price=Number(env.BOOK_PRICE_CENTS||4990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
-  if(path==='store'&&!post) return json({price,user,ready:checkoutSelected?checkoutReady:providerReady,checkoutSelected,checkoutReady,pixReady:checkoutSelected?false:providerReady,cardReady:false,publicKey:''});
+  if(path==='store'&&!post) return json({price,user,ready:providerReady,checkoutSelected:false,checkoutReady:false,pixReady:providerReady,cardReady:false,publicKey:''});
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
   if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
   if(['login','register'].includes(path)&&post) {
@@ -184,17 +181,10 @@ export async function api(req,env,db,ip) {
     const address={...q,street:field(a.street),district:field(a.district),number:field(a.number,15),extra:field(a.extra)};
     if(!address.street||!address.number||!address.district) fail('Complete o endereço de entrega.');
     if(!/^[0-9a-f-]{36}$/.test(b.id||'')) fail('Identificador inválido.');
-    const orderProvider=checkoutSelected?'ironpay-hosted':provider;
+    const orderProvider=provider;
     await db.run('INSERT INTO orders(id,uid,quantity,total,shipping,address,created,provider) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',b.id,user.id,b.quantity,price*b.quantity+q.fee,q.fee,JSON.stringify(address),new Date().toISOString(),orderProvider);
     const saved=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
     if(!saved) fail('Pedido inválido.');return json(expose(saved));
-  }
-  if(path==='checkout-url'&&post){
-    if(!checkoutReady)fail('Checkout IronPay indisponível. Confira IRONPAY_CHECKOUT_URL.',503);
-    const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=? AND provider=?',field(b.id,80),user.id,'ironpay-hosted');
-    if(!o)fail('Pedido não encontrado.',404);
-    if(['pago','estornado','contestado'].includes(o.status))fail('Este pedido não pode ser pago novamente.',409);
-    return json({url:checkoutUrl});
   }
   if(['pay','status'].includes(path)&&post){
     const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
