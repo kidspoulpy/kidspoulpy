@@ -12,9 +12,9 @@ CREATE TABLE IF NOT EXISTS public.orders (
   address jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), payment_status text NOT NULL DEFAULT 'novo',
   payment_id text, provider text NOT NULL, payment_method text, shipping_status text, shipping_updated_at timestamptz
 );
-CREATE INDEX IF NOT EXISTS orders_user_created_idx ON public.orders(user_id, created_at DESC);
-CREATE TABLE IF NOT EXISTS public.login_attempts (
-  bucket text PRIMARY KEY, attempt_count integer NOT NULL DEFAULT 0, expires_at bigint NOT NULL
+
+CREATE TABLE IF NOT EXISTS public.attempts (
+  bucket text PRIMARY KEY, count integer NOT NULL DEFAULT 0, expires_at bigint NOT NULL
 );
 CREATE TABLE IF NOT EXISTS public.payment_attempts (
   order_id uuid PRIMARY KEY REFERENCES public.orders(id) ON DELETE CASCADE,
@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS public.payment_attempts (
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.login_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_attempts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.users,public.sessions,public.orders,public.login_attempts,public.payment_attempts FROM anon,authenticated;
+REVOKE ALL ON public.users,public.sessions,public.orders,public.attempts,public.payment_attempts FROM anon,authenticated;
+
+
