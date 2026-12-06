@@ -1,6 +1,8 @@
 import { api } from '../api.js';
 import { db } from '../db.js';
 
+export const config = { api: { bodyParser: false } };
+
 export default async function handler(req, res) {
   try {
     const chunks=[];let size=0;

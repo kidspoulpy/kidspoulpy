@@ -1,5 +1,6 @@
 import {verifyGladeSignature,gladePayment} from './gladepay.js';
 import {providers} from './payments.js';
+import {createHmac,timingSafeEqual} from 'node:crypto';
 const encoder = new TextEncoder();
 const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2,'0')).join('');
 const digest = async value => hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
@@ -10,9 +11,15 @@ async function passwordHash(password,salt) {
 const fail = (msg,status=400) => {throw Object.assign(new Error(msg),{status})};
 const json = (body,status=200,headers={}) => Response.json(body,{status,headers:{'Cache-Control':'no-store',...headers}});
 const field = (v,max=120) => typeof v==='string' ? v.trim().slice(0,max) : '';
+function verifyEzfySignature(secret,rawBody,signature){
+  if(!secret?.startsWith('whsec_')||!signature||!/^[a-f0-9]{64}$/i.test(signature))return false;
+  const expected=createHmac('sha256',secret).update(rawBody,'utf8').digest();
+  const received=Buffer.from(signature,'hex');
+  return expected.length===received.length&&timingSafeEqual(expected,received);
+}
 const expose = row => {
   let address={};try{address=JSON.parse(row.address||'{}')}catch{}
-  return {id:row.id,quantity:row.quantity,total:row.total,shipping:row.shipping,status:row.status,created:row.created,
+  return {id:row.id,quantity:row.quantity,total:row.total,shipping:row.shipping,status:row.status,created:row.created,provider:row.provider,
     deliveryStatus:row.shipping_status||(row.status==='pago'?'preparando':null),deliveryUpdated:row.shipping_updated||row.created,city:address.city||null,state:address.state||null};
 };
 async function shipping(raw) {
@@ -59,9 +66,11 @@ export async function api(req,env,db,ip) {
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
   const provider=env.PIX_PROVIDER||'gladepay';
   const card=providers.mercadopago.config(env),pixReady=Boolean(providers[provider]?.config(env).ready);
+  const checkoutSelected=env.PAYMENT_PROVIDER==='ezfy'||Boolean(env.EZFY_CHECKOUT_URL);
+  const checkoutReady=checkoutSelected&&Boolean(env.EZFY_CHECKOUT_URL);
   const price=Number(env.BOOK_PRICE_CENTS||4990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
-  if(path==='store'&&!post) return json({price,user,ready:pixReady||card.ready,pixReady,cardReady:card.ready,publicKey:card.publicKey});
+  if(path==='store'&&!post) return json({price,user,ready:checkoutSelected?checkoutReady:(pixReady||card.ready),checkoutSelected,checkoutReady,pixReady:checkoutSelected?false:pixReady,cardReady:checkoutSelected?false:card.ready,publicKey:checkoutSelected?'':card.publicKey});
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
   if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
   if(['login','register'].includes(path)&&post) {
@@ -98,6 +107,25 @@ export async function api(req,env,db,ip) {
     if(order && (!order.payment||order.payment===id))await recordPayment(db,order,payment);
     return json({ok:true});
   }
+  if(path==='notifications/ezfy'&&post){
+    if(!verifyEzfySignature(env.EZFY_WEBHOOK_SECRET,raw,req.headers.get('x-signature')))fail('Assinatura inválida.',401);
+    const event=field(req.headers.get('x-webhook-event'),40),bodyEvent=field(b.event,40),eventId=field(req.headers.get('x-webhook-event-id'),100),bodyEventId=field(b.id,100),data=b.data||{};
+    if(event!==bodyEvent||!eventId||eventId!==bodyEventId)fail('Cabeçalhos do evento divergentes.',400);
+    if(!eventId||!['payment.created','payment.approved','payment.failed','payment.refunded'].includes(event))return json({ok:true});
+    if(await db.first('SELECT event_id FROM ezfy_webhook_events WHERE event_id=?',eventId))return json({ok:true});
+    const orderId=field(data.metadata?.external_order_id||data.order_id,80),paymentId=field(data.payment_id,120);
+    if(!/^[0-9a-f-]{36}$/i.test(orderId)||!paymentId)return json({ok:true});
+    const order=await db.first('SELECT * FROM orders WHERE id=? AND provider=?',orderId,'ezfy');
+    if(!order)return json({ok:true});
+    const amount=Number(data.amount),currency=field(data.currency,3)||'BRL';
+    if(!Number.isFinite(amount)||Math.round(amount*100)!==order.total||currency!=='BRL')fail('Valor ou moeda do pedido divergente.',409);
+    const status=({'payment.created':'pendente','payment.approved':'pago','payment.failed':'recusado','payment.refunded':'estornado'})[event];
+    if(order.payment&&order.payment!==paymentId&&['pago','estornado','contestado'].includes(order.status))fail('Pagamento divergente.',409);
+    const now=new Date().toISOString();
+    await db.run(`UPDATE orders SET payment=?,status=CASE WHEN status IN ('pago','estornado','contestado') AND ? IN ('pendente','recusado') THEN status ELSE ? END,method=COALESCE(?,method),shipping_status=CASE WHEN ?='pago' AND shipping_status IS NULL THEN 'preparando' ELSE shipping_status END,shipping_updated=CASE WHEN ?='pago' AND shipping_status IS NULL THEN ? ELSE shipping_updated END WHERE id=?`,paymentId,status,status,field(data.payment_method,40)||null,status,status,now,orderId);
+    await db.run('INSERT INTO ezfy_webhook_events(event_id,event_type,received_at) VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING',eventId,event,now);
+    return json({received:true});
+  }
   if(!user) fail('Entre na sua conta para continuar.',401);
   if(path==='shipping'&&post) return json(await shipping(b.cep));
   if(path==='orders'&&!post) return json((await db.all('SELECT * FROM orders WHERE uid=? ORDER BY created DESC',user.id)).map(expose));
@@ -107,9 +135,26 @@ export async function api(req,env,db,ip) {
     const address={...q,street:field(a.street),district:field(a.district),number:field(a.number,15),extra:field(a.extra)};
     if(!address.street||!address.number||!address.district) fail('Complete o endereço de entrega.');
     if(!/^[0-9a-f-]{36}$/.test(b.id||'')) fail('Identificador inválido.');
-    await db.run('INSERT INTO orders(id,uid,quantity,total,shipping,address,created,provider) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',b.id,user.id,b.quantity,price*b.quantity+q.fee,q.fee,JSON.stringify(address),new Date().toISOString(),provider);
+    const orderProvider=checkoutSelected?'ezfy':provider;
+    await db.run('INSERT INTO orders(id,uid,quantity,total,shipping,address,created,provider) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',b.id,user.id,b.quantity,price*b.quantity+q.fee,q.fee,JSON.stringify(address),new Date().toISOString(),orderProvider);
     const saved=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);
     if(!saved) fail('Pedido inválido.');return json(expose(saved));
+  }
+  if(path==='checkout-url'&&post){
+    if(!env.EZFY_CHECKOUT_URL)fail('Checkout indisponível. Configure o link do produto EzFy.',503);
+    const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=? AND provider=?',field(b.id,80),user.id,'ezfy');
+    if(!o)fail('Pedido não encontrado.',404);
+    if(['pago','estornado','contestado'].includes(o.status))fail('Este pedido não pode ser pago novamente.',409);
+    let checkout;try{checkout=new URL(env.EZFY_CHECKOUT_URL);if(checkout.protocol!=='https:')throw Error()}catch{fail('O link do checkout EzFy não está configurado corretamente.',503)}
+    let destination={};try{destination=JSON.parse(o.address||'{}')}catch{}
+    const params=checkout.searchParams;
+    params.set('nome',user.name);params.set('email',user.email);params.set('order_id',o.id);
+    params.set('desc',`${o.quantity} livro(s) Poulpy + frete para ${destination.city||''}/${destination.state||''}`.trim());
+    params.set('extra',((o.total-Number(env.BOOK_PRICE_CENTS||4990))/100).toFixed(2));
+    for(const key of ['utm_source','utm_medium','utm_campaign','utm_content','utm_term','src','sck']){
+      const value=field(b.tracking?.[key],200);if(value)params.set(key,value);
+    }
+    return json({url:checkout.toString()});
   }
   if(['pay','status'].includes(path)&&post){
     const o=await db.first('SELECT * FROM orders WHERE id=? AND uid=?',b.id,user.id);

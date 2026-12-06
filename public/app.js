@@ -2,7 +2,7 @@ const $ = selector => document.querySelector(selector);
 const panel = $('#panel'), screen = $('#screen');
 const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let store = {price:8990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
+let store = {price:4990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
 let address = {}, quote, next = '', checkoutId, brick, view=0;
 const clipTitles={letras:'O alfabeto ganha voz',animais:'Quem é esse bicho?',frutas:'Uma feira de descobertas'};
 const titles={estorno_parcial:'Estorno parcial',novo:'Aguardando pagamento',pendente:'Pagamento em análise',pago:'Pagamento aprovado',recusado:'Pagamento recusado',cancelado:'Pagamento cancelado',estornado:'Pagamento estornado',contestado:'Pagamento contestado'};
@@ -47,6 +47,13 @@ function addressFields(){
   $('#addressArea').innerHTML=`<p>${esc(quote.city)} · ${esc(quote.state)} <b> · Frete ${money(quote.fee)}</b></p><form id="addressForm">${inputs.map(([key,label,auto])=>`<label>${label}<input name="${key}" value="${esc(address[key])}" maxlength="120" autocomplete="${auto}" ${key==='extra'?'':'required'}></label>`).join('')}<div class="line"><span>Total com frete</span><strong>${money(store.price*quantity+quote.fee)}</strong></div><button class="primary">Ir para pagamento</button></form>`;
 }
 async function payment(o){
+  if(store.checkoutSelected&&!store.checkoutReady){display('Checkout seguro',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p><p>Estamos preparando o checkout. Tente novamente em instantes ou consulte Meus pedidos.</p>`);notice('O link do produto EzFy ainda precisa ser configurado pela loja.',true);return}
+  if(store.checkoutReady){
+    display('Checkout seguro',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p><p>Estamos preparando seu checkout para Pix ou cartão.</p><p class="loading">Conectando ao checkout…</p>`);const ticket=view;
+    const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_content','utm_term','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
+    try{const result=await api('checkout-url',{id:o.id,tracking});if(ticket===view)location.assign(result.url)}catch(err){if(ticket===view)notice(err.message,true)}
+    return;
+  }
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
   if(!store.ready){notice('Pix e cartão aguardam ativação pela loja. Seu pedido está salvo em Pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
   const container=$('#paymentBrick');
@@ -107,7 +114,7 @@ async function orders(){
   if(!store.user){next='orders';auth();return}
   display('Meus pedidos','<p class="loading">Carregando pedidos…</p>');const ticket=view;
   const rows=await api('orders');if(view!==ticket)return;
-  display('Meus pedidos',rows.length?rows.map(o=>`<div class="order"><div class="line"><b>#${esc(o.id.slice(0,8).toUpperCase())}</b><span>${money(o.total)}</span></div><p>${o.quantity} livro(s) · ${new Date(o.created).toLocaleDateString('pt-BR')}</p><p>${titles[o.status]||'Em análise'}</p>${['novo','pendente'].includes(o.status)?`<button class="secondary" data-order="${esc(o.id)}">${o.status==='novo'?'Abrir pagamento':'Consultar pagamento'}</button>`:''}${o.status==='pago'?`<button class="secondary" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}</div>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
+  display('Meus pedidos',rows.length?rows.map(o=>`<div class="order"><div class="line"><b>#${esc(o.id.slice(0,8).toUpperCase())}</b><span>${money(o.total)}</span></div><p>${o.quantity} livro(s) · ${new Date(o.created).toLocaleDateString('pt-BR')}</p><p>${titles[o.status]||'Em análise'}</p>${['novo','pendente','recusado','cancelado'].includes(o.status)?`<button class="secondary" data-order="${esc(o.id)}">${['recusado','cancelado'].includes(o.status)?'Tentar novamente':o.status==='novo'?'Abrir pagamento':'Consultar pagamento'}</button>`:''}${o.status==='pago'?`<button class="secondary" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}</div>`).join(''):'<p>Você ainda não fez pedidos.</p>'+primary('Escolher meu livro','buy'));
 }
 document.addEventListener('click',async e=>{
  const button=e.target.closest('[data-action],[data-order],[data-track]');if(!button)return;
@@ -115,6 +122,7 @@ document.addEventListener('click',async e=>{
  try{
  if(button.dataset.track){busy(button,true);await trackOrder(button.dataset.track);return}
  if(button.dataset.order){busy(button,true);let id=button.dataset.order;
+  if(store.checkoutReady){const o=(await api('orders')).find(r=>r.id===id);if(!o)throw Error('Pedido não encontrado.');await payment(o);return}
   if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);await payment(o);return}
   const o=await api('status',{id});if(o.status==='novo')await payment(o);else resultView(o);return}
  switch(button.dataset.action){

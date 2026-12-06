@@ -56,5 +56,8 @@ Add these variables in Vercel Project Settings → Environment Variables, for Pr
 - `MP_PUBLIC_KEY`
 - `MP_ACCESS_TOKEN`
 - `PUBLIC_ORIGIN` — the deployed HTTPS origin, used by payment notifications.
+- `PAYMENT_PROVIDER=ezfy` — use the hosted EzFy checkout for Pix and card.
+- `EZFY_CHECKOUT_URL` — the complete public checkout URL for the Poulpy book product (copy it from the EzFy product panel).
+- `EZFY_WEBHOOK_SECRET` — the private `whsec_...` secret. Keep it server-side and configure the EzFy webhook URL as `https://kidspoulpy.vercel.app/api/notifications/ezfy`, subscribed to `payment.created`, `payment.approved`, `payment.failed` and `payment.refunded`.
 
 Never add `.env` to GitHub. After configuring Vercel variables, deploy the `main` branch. Apply database migrations separately with `node --env-file=.env supabase/apply.mjs` from a trusted local environment.
