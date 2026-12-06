@@ -89,7 +89,24 @@ export async function api(req,env,db,ip) {
  try {
   const path=new URL(req.url).pathname.slice(5),post=req.method==='POST';
   if(!post && req.method!=='GET') fail('Método inválido.',405);
-  if(post && req.headers.get('origin') && ![new URL(req.url).origin,env.PUBLIC_ORIGIN && new URL(env.PUBLIC_ORIGIN).origin].includes(req.headers.get('origin'))) fail('Origem inválida.',403);
+  if(post && req.headers.get('origin')){
+    const requestUrl=new URL(req.url),origin=req.headers.get('origin');
+    const allowed=new Set([requestUrl.origin]);
+    if(env.PUBLIC_ORIGIN){try{allowed.add(new URL(env.PUBLIC_ORIGIN).origin)}catch{}}
+    const forwardedHost=req.headers.get('x-forwarded-host')?.split(',')[0].trim();
+    const forwardedProto=req.headers.get('x-forwarded-proto')?.split(',')[0].trim();
+    if(forwardedHost&&['http','https'].includes(forwardedProto)){
+      try{allowed.add(new URL(`${forwardedProto}://${forwardedHost}`).origin)}catch{}
+    }
+    let accepted=allowed.has(origin);
+    if(!accepted&&env.NODE_ENV!=='production'){
+      try{
+        const source=new URL(origin),loopback=new Set(['localhost','127.0.0.1','[::1]']);
+        accepted=loopback.has(source.hostname)&&loopback.has(requestUrl.hostname)&&source.protocol===requestUrl.protocol;
+      }catch{}
+    }
+    if(!accepted)fail('Origem inválida.',403);
+  }
   let b={},raw;
   if(post){if(!req.headers.get('content-type')?.startsWith('application/json')) fail('Envie JSON.',415);
     raw=await req.text();if(raw.length>16000) fail('Dados muito longos.',413);try{b=JSON.parse(raw)}catch{fail('Dados inválidos.')}}
