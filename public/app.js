@@ -43,48 +43,23 @@ function delivery(){
   if(quote) addressFields();
 }
 function addressFields(){
-  const inputs=[['street','Rua ou avenida','address-line1'],['number','Número','off'],['district','Bairro','off'],['extra','Complemento (opcional)','address-line2']];
-  $('#addressArea').innerHTML=`<p>${esc(quote.city)} · ${esc(quote.state)} <b> · Frete ${money(quote.fee)}</b></p><form id="addressForm">${inputs.map(([key,label,auto])=>`<label>${label}<input name="${key}" value="${esc(address[key])}" maxlength="120" autocomplete="${auto}" ${key==='extra'?'':'required'}></label>`).join('')}<div class="line"><span>Total com frete</span><strong>${money(store.price*quantity+quote.fee)}</strong></div><button class="primary">Ir para pagamento</button></form>`;
+  const inputs=[['phone','Celular com DDD','tel'],['document','CPF ou CNPJ','off'],['street','Rua ou avenida','address-line1'],['number','Número','off'],['district','Bairro','off'],['extra','Complemento (opcional)','address-line2']];
+  $('#addressArea').innerHTML=`<p>${esc(quote.city)} · ${esc(quote.state)} <b> · Frete ${money(quote.fee)}</b></p><form id="addressForm">${inputs.map(([key,label,auto])=>`<label>${label}<input name="${key}" value="${esc(address[key])}" maxlength="${key==='document'?18:key==='phone'?20:120}" autocomplete="${auto}" ${['phone','document'].includes(key)?'inputmode="numeric"':''} ${key==='extra'?'':'required'}></label>`).join('')}<div class="line"><span>Total com frete</span><strong>${money(store.price*quantity+quote.fee)}</strong></div><button class="primary">Ir para pagamento</button></form>`;
 }
 async function payment(o){
-  if(store.checkoutSelected&&!store.checkoutReady){display('Checkout seguro',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p><p>Estamos preparando o checkout. Tente novamente em instantes ou consulte Meus pedidos.</p>`);notice('O link do produto EzFy ainda precisa ser configurado pela loja.',true);return}
-  if(store.checkoutReady){
-    display('Checkout seguro',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p><p>Estamos preparando seu checkout para Pix ou cartão.</p><p class="loading">Conectando ao checkout…</p>`);const ticket=view;
-    const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_content','utm_term','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
-    try{const result=await api('checkout-url',{id:o.id,tracking});if(ticket===view)location.assign(result.url)}catch(err){if(ticket===view)notice(err.message,true)}
-    return;
-  }
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
-  if(!store.ready){notice('Pix e cartão aguardam ativação pela loja. Seu pedido está salvo em Pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
-  const container=$('#paymentBrick');
-  container.innerHTML=`<div class="switches"><button id="selectPix" ${store.pixReady?'':'disabled'}>Pix</button><button id="selectCard" ${store.cardReady?'':'disabled'}>Cartão · 3x sem juros</button></div><div id="methodBody"></div>`;
-  let generation=0;
-  function select(isPix){
-    ++generation;brick?.unmount();brick=null;
-    $('#selectPix').classList.toggle('on',isPix);$('#selectCard').classList.toggle('on',!isPix);
-    const area=$('#methodBody');area.replaceChildren();notice('');
-    if(!isPix){mountCard(generation);return}
-    area.innerHTML='<p>Gere o QR Code ou pague com o Pix copia e cola no aplicativo do seu banco.</p><button class="primary wide">Gerar Pix</button>';
-    area.querySelector('button').onclick=async e=>{
-      const button=e.currentTarget;busy(button,true);$('#selectCard').disabled=true;
-      try{const result=await api('pay',{id:o.id,form:{payment_method_id:'pix'}});if(ticket===view)resultView(result)}
-      catch(err){if(ticket===view)notice(err.message,true)}
-      finally{busy(button,false);if(ticket===view)$('#selectCard').disabled=!store.cardReady}
-    };
+  if(!store.ready){notice('O pagamento ainda está sendo configurado. Seu pedido ficou salvo em Meus pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
+  const container=$('#paymentBrick');container.innerHTML=`<div class="switches"><button id="selectPix">Pix</button><button id="selectCard">Cartão · 3x</button></div><div id="methodBody"></div>`;
+  const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
+  function select(method){
+    $('#selectPix').classList.toggle('on',method==='pix');$('#selectCard').classList.toggle('on',method==='credit_card');const area=$('#methodBody');area.replaceChildren();notice('');
+    if(method==='pix'){
+      area.innerHTML='<p>Gere seu QR Code e pague no aplicativo do seu banco ou copie o código Pix.</p><button class="primary wide" type="button">Gerar Pix</button>';
+      area.querySelector('button').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};return;
+    }
+    area.innerHTML=`<form id="cardForm" data-order="${esc(o.id)}"><label>Número do cartão<input name="number" inputmode="numeric" autocomplete="cc-number" required minlength="13" maxlength="23"></label><label>Nome impresso no cartão<input name="holder_name" autocomplete="cc-name" required maxlength="100"></label><div class="line"><label>Validade (mês)<input name="exp_month" inputmode="numeric" autocomplete="cc-exp-month" required minlength="1" maxlength="2" placeholder="MM"></label><label>Ano<input name="exp_year" inputmode="numeric" autocomplete="cc-exp-year" required minlength="2" maxlength="4" placeholder="AAAA"></label></div><label>CVV<input name="cvv" inputmode="numeric" autocomplete="cc-csc" required minlength="3" maxlength="4"></label><p class="muted">Parcelamento em 3 vezes, sujeito às condições do cartão.</p><button class="primary wide">Pagar com cartão</button></form>`;
   }
-  $('#selectPix').onclick=()=>select(true);$('#selectCard').onclick=()=>select(false);select(store.pixReady);
-  async function mountCard(serial){
-  try{
-    const {mount}=await import('/gateways/mercadopago.js');
-    const isCurrent=()=>ticket===view&&generation===serial;
-    if(!isCurrent())return;
-    const controller=await mount({element:'methodBody',publicKey:store.publicKey,total:o.total,email:store.user.email,isCurrent,
-      report:message=>{if(isCurrent())notice(message,true)},
-      submit:async form=>{try{const result=await api('pay',{id:o.id,form});if(isCurrent())resultView(result)}catch(e){if(isCurrent())notice(e.message,true);throw e}}
-    });
-    if(isCurrent())brick=controller;else controller?.unmount();
-  }catch(e){if(ticket===view&&generation===serial)notice(e.message,true)}
-  }
+  $('#selectPix').onclick=()=>select('pix');$('#selectCard').onclick=()=>select('credit_card');select('pix');
 }
 const deliverySteps=['preparando','em_rota','no_estado','na_cidade','entregue'];
 const deliveryLabels=['Preparando','Em rota','No seu estado','Na sua cidade','Entregue'];
@@ -122,9 +97,8 @@ document.addEventListener('click',async e=>{
  try{
  if(button.dataset.track){busy(button,true);await trackOrder(button.dataset.track);return}
  if(button.dataset.order){busy(button,true);let id=button.dataset.order;
-  if(store.checkoutReady){const o=(await api('orders')).find(r=>r.id===id);if(!o)throw Error('Pedido não encontrado.');await payment(o);return}
-  if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);await payment(o);return}
-  const o=await api('status',{id});if(o.status==='novo')await payment(o);else resultView(o);return}
+  if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);if(!o)throw Error('Pedido não encontrado.');await payment(o);return}
+  const o=await api('status',{id});if(['novo','recusado','cancelado'].includes(o.status))await payment(o);else resultView(o);return}
  switch(button.dataset.action){
  case 'buy':quantity=Math.max(quantity,1);sync();cart();break;
  case 'minus':case 'plus':quantity=Math.max(0,Math.min(20,quantity+(button.dataset.action==='plus'?1:-1)));checkoutId=null;sync();cart();break;
@@ -139,7 +113,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('input',e=>{if(e.target.name==='cep'){address.cep=e.target.value;quote=null;checkoutId=null;$('#addressArea').innerHTML=''}});
 document.addEventListener('submit',async e=>{
- const f=e.target;if(!['authForm','zipForm','addressForm'].includes(f.id))return;
+ const f=e.target;if(!['authForm','zipForm','addressForm','cardForm'].includes(f.id))return;
  e.preventDefault();const button=f.querySelector('[type=submit],button'),data=Object.fromEntries(new FormData(f)),ticket=view;busy(button,true);notice('');
  try{
   if(f.id==='authForm'){
@@ -148,6 +122,7 @@ document.addEventListener('submit',async e=>{
   }
   if(f.id==='zipForm'){button.textContent='Calculando frete…';const q=await api('shipping',data);if(ticket!==view||f.elements.cep.value!==data.cep)return;quote=q;checkoutId=null;address={...q};addressFields();notice('Frete calculado.')}
   if(f.id==='addressForm'){const updated={...address,...data};if(JSON.stringify(updated)!==JSON.stringify(address))checkoutId=null;address=updated;checkoutId ||= crypto.randomUUID();const o=await api('orders',{id:checkoutId,address,quantity});if(ticket===view)await payment(o)}
+  if(f.id==='cardForm'){const card={number:data.number,holder_name:data.holder_name,exp_month:data.exp_month,exp_year:data.exp_year,cvv:data.cvv};const result=await api('pay',{id:f.dataset.order,form:{payment_method_id:'credit_card',installments:3,card,tracking:Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']))}});if(ticket===view)resultView(result)}
  }catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false);if(f.id==='zipForm')button.textContent='Calcular frete'}
 });
 $('#close').onclick=()=>panel.close();panel.addEventListener('click',e=>{if(e.target===panel){const r=panel.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)panel.close()}});

@@ -1,32 +1,22 @@
 # Loja Poulpy
 
-Loja de um único livro com servidor Node.js 24, SQLite e interface em português. O servidor local não exige instalação de pacotes.
+Loja de um único livro com Node.js 24, PostgreSQL no Supabase e interface responsiva em português.
 
 ## Executar
 
-Nesta pasta, copie `.env.example` para `.env` e execute `npm start`. Abra o endereço exibido no terminal. O exemplo usa a porta 4317. O banco fica em `data/shop.sqlite`. Em hospedagem Node, use disco persistente e HTTPS. Ative `COOKIE_SECURE=true` atrás do proxy HTTPS.
+Nesta pasta, copie `.env.example` para `.env`, preencha `DATABASE_URL` e as variáveis da IronPay e execute `npm start`. O servidor local usa a porta 4317 e o mesmo banco Supabase do ambiente online. Em produção, cookies recebem a flag `Secure` automaticamente via HTTPS.
 
 ## Produto e frete
 
 `BOOK_PRICE_CENTS=4990` define o valor do exemplar em centavos. A loja busca cidade e UF pelo CEP no ViaCEP e aplica uma tarifa própria estável de R$ 4,01 a R$ 9,99 por município. O servidor reconfere endereço, quantidade e total ao criar o pedido.
 
-## Pagamento
+## Pagamento IronPay
 
-### Pix
+Configure `PAYMENT_PROVIDER=ironpay`, `IRONPAY_API_TOKEN`, `IRONPAY_PRODUCT_HASH`, `IRONPAY_OFFER_HASH` e `PUBLIC_ORIGIN`. O token fica apenas no servidor. O postback da IronPay deve apontar para `https://SEU-DOMINIO/api/notifications/ironpay`; a loja confirma o status consultando a transação autenticada na API antes de alterar o pedido.
 
-Configure `PIX_PROVIDER=gladepay`, `GLADEPAY_API_KEY`, `GLADEPAY_WEBHOOK_SECRET` e a origem HTTPS da loja em `PUBLIC_ORIGIN`. No painel do provedor, cadastre `https://SEU-DOMINIO/api/notifications/gladepay` e copie o segredo de assinatura correspondente. O provedor precisa acessar essa rota sem login da hospedagem.
+A API exige nome, e-mail, celular, CPF/CNPJ e endereço. A conta autenticada é mantida em cookie `HttpOnly`, `SameSite=Lax` e `Secure` em produção; sessões e pedidos ficam associados ao usuário no Supabase. Para cartão, o servidor encaminha os dados diretamente à API IronPay e não os grava na base. O pagamento em cartão pede três parcelas; a condição de juros depende da oferta configurada na IronPay.
 
-A loja envia o total e a referência do pedido ao endpoint de depósito e apresenta o QR Code e o Pix copia e cola. O comprador pode reabrir o QR em Pedidos. O webhook valida o HMAC-SHA256 sobre o corpo original com tolerância de cinco minutos e confere tipo, referência, identificador e valor. A consulta autenticada usa o identificador público. Em caso de timeout ao criar o Pix, confira a referência no painel e aguarde a notificação antes de criar outro pedido.
-
-### Cartão
-
-Configure `MP_PUBLIC_KEY` e `MP_ACCESS_TOKEN` e habilite **3 parcelas sem acréscimo para o comprador** na conta recebedora do Mercado Pago. O formulário oferece exatamente três parcelas. O servidor consulta o plano de parcelamento e confere taxa zero e valor total antes de criar a cobrança. O SDK tokeniza o cartão no navegador.
-
-Reinicie o servidor após editar o ambiente. Valide os métodos com credenciais da loja antes da abertura de vendas.
-
-## Hospedagem Sites
-
-`npm run build` prepara os arquivos públicos e o Worker usando o mesmo código da API. O banco hospedado usa o binding D1 `DB` e as migrações em `drizzle`. Configure os segredos no ambiente de execução do Site. O arquivo local `.env` fica fora da publicação.
+O acesso à rota `/products` retornou HTTP 404 durante a configuração. Confirme no painel IronPay se a chave é um token de API e copie os hashes do produto e da oferta antes de habilitar pagamentos.
 
 ## Imagens
 
@@ -50,14 +40,10 @@ Add these variables in Vercel Project Settings → Environment Variables, for Pr
 - `SUPABASE_PUBLISHABLE_KEY`
 - `SUPABASE_SECRET_KEY` — server-side only.
 - `BOOK_PRICE_CENTS`
-- `PIX_PROVIDER`
-- `GLADEPAY_API_KEY`
-- `GLADEPAY_WEBHOOK_SECRET`
-- `MP_PUBLIC_KEY`
-- `MP_ACCESS_TOKEN`
+- `PAYMENT_PROVIDER=ironpay`
+- `IRONPAY_API_TOKEN` — servidor apenas.
+- `IRONPAY_PRODUCT_HASH`
+- `IRONPAY_OFFER_HASH`
 - `PUBLIC_ORIGIN` — the deployed HTTPS origin, used by payment notifications.
-- `PAYMENT_PROVIDER=ezfy` — use the hosted EzFy checkout for Pix and card.
-- `EZFY_CHECKOUT_URL` — the complete public checkout URL for the Poulpy book product (copy it from the EzFy product panel).
-- `EZFY_WEBHOOK_SECRET` — the private `whsec_...` secret. Keep it server-side and configure the EzFy webhook URL as `https://kidspoulpy.vercel.app/api/notifications/ezfy`, subscribed to `payment.created`, `payment.approved`, `payment.failed` and `payment.refunded`.
 
 Never add `.env` to GitHub. After configuring Vercel variables, deploy the `main` branch. Apply database migrations separately with `node --env-file=.env supabase/apply.mjs` from a trusted local environment.
