@@ -32,3 +32,10 @@ Reinicie o servidor após editar o ambiente. Valide os métodos com credenciais 
 
 Mascote e vídeo fornecidos pela Poulpy. As imagens de páginas são quadros da demonstração. A foto da capa é do [Livro Inteligente de Aprendizagem Infantil](https://minikidsshop.com/products/livro-inteligente-de-aprendizagem-infantil).
 
+## Supabase
+
+O servidor Node local usa PostgreSQL do Supabase. Configure `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` e `DATABASE_URL` em `.env`. O arquivo `.env` é ignorado pelo Git. Use a senha do banco no `DATABASE_URL` e a conexão Session Pooler da região do projeto.
+
+Aplique o esquema com `node --env-file=.env supabase/apply.mjs`. As migrações criam usuários e hashes de senha, sessões, pedidos, tentativas de login e pagamentos, com chaves estrangeiras, índices, restrições e RLS. O servidor usa a conexão PostgreSQL para todas as operações de conta, checkout, pedidos, pagamentos e rastreamento.
+
+As chaves secretas são exclusivas do servidor. Nunca use `SUPABASE_SECRET_KEY` no navegador.

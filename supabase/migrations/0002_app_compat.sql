@@ -1,0 +1,16 @@
+ALTER TABLE public.users RENAME COLUMN password_hash TO hash;
+ALTER TABLE public.sessions RENAME COLUMN token_hash TO token;
+ALTER TABLE public.sessions RENAME COLUMN user_id TO uid;
+ALTER TABLE public.sessions RENAME COLUMN expires_at TO expiry;
+ALTER TABLE public.orders RENAME COLUMN user_id TO uid;
+ALTER TABLE public.orders RENAME COLUMN total_cents TO total;
+ALTER TABLE public.orders RENAME COLUMN shipping_cents TO shipping;
+ALTER TABLE public.orders RENAME COLUMN created_at TO created;
+ALTER TABLE public.orders RENAME COLUMN payment_status TO status;
+ALTER TABLE public.orders RENAME COLUMN payment_id TO payment;
+ALTER TABLE public.orders RENAME COLUMN payment_method TO method;
+ALTER TABLE public.orders RENAME COLUMN shipping_updated_at TO shipping_updated;
+ALTER TABLE public.login_attempts RENAME TO attempts;
+ALTER TABLE public.attempts RENAME COLUMN attempt_count TO count;
+ALTER TABLE public.attempts RENAME COLUMN expires_at TO expiry;
+ALTER TABLE public.payment_attempts RENAME COLUMN pix_code TO code;
