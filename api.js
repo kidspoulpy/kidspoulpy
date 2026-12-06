@@ -54,12 +54,27 @@ const expose = row => {
 async function shipping(raw) {
   const cep = field(raw,12).replace(/\D/g,'');
   if(cep.length!==8) fail('Informe um CEP com oito dígitos.');
+  const lookup=async(url,alternate=false)=>{
+    const res=await fetch(url,{signal:AbortSignal.timeout(6000),headers:{Accept:'application/json'}});
+    let body={};try{body=await res.json()}catch{}
+    if(!res.ok){const error=Error('CEP provider response');error.notFound=res.status===404;throw error}
+    if(body.erro){const error=Error('CEP not found');error.notFound=true;throw error}
+    const address={localidade:alternate?body.localidade||body.city:body.localidade,uf:alternate?body.uf||body.state:body.uf,
+      logradouro:alternate?body.logradouro||body.street:body.logradouro,bairro:alternate?body.bairro||body.neighborhood:body.bairro};
+    if(!address.localidade||!address.uf)throw Error('CEP response incomplete');
+    return address;
+  };
   let data;
-  try {
-    const res=await fetch('https://viacep.com.br/ws/'+cep+'/json/',{signal:AbortSignal.timeout(7000)});
-    if(!res.ok) throw Error(); data=await res.json();
-  } catch {fail('A consulta de CEP está indisponível. Tente novamente.',503)}
-  if(data.erro || !data.localidade || !data.uf) fail('CEP não encontrado. Confira os números.');
+  try{
+    data=await Promise.any([
+      lookup('https://viacep.com.br/ws/'+cep+'/json/'),
+      lookup('https://ceplite.com.br/cep/'+cep,true)
+    ]);
+  }catch(error){
+    const failures=error.errors||[];
+    if(failures.length===2&&failures.every(item=>item.notFound))fail('CEP não encontrado. Confira os números.');
+    fail('A consulta de CEP está indisponível. Tente novamente.',503);
+  }
   const key=await digest(data.uf+'|'+data.localidade.normalize('NFC'));
   return {cep,city:data.localidade,state:data.uf,street:data.logradouro||'',district:data.bairro||'',fee:401+parseInt(key.slice(0,8),16)%599};
 }
