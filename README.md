@@ -10,13 +10,11 @@ Nesta pasta, copie `.env.example` para `.env`, preencha `DATABASE_URL` e as vari
 
 `BOOK_PRICE_CENTS=4990` define o valor do exemplar em centavos. A loja busca cidade e UF pelo CEP no ViaCEP e aplica uma tarifa própria estável de R$ 4,01 a R$ 9,99 por município. O servidor reconfere endereço, quantidade e total ao criar o pedido.
 
-## Pagamento IronPay
+## Checkout IronPay
 
-Configure `PAYMENT_PROVIDER=ironpay`, `IRONPAY_API_TOKEN`, `IRONPAY_PRODUCT_HASH`, `IRONPAY_OFFER_HASH` e `PUBLIC_ORIGIN`. O token fica apenas no servidor. O postback da IronPay deve apontar para `https://SEU-DOMINIO/api/notifications/ironpay`; a loja confirma o status consultando a transação autenticada na API antes de alterar o pedido.
+`IRONPAY_CHECKOUT_URL` aponta para o checkout hospedado da oferta Poulpy. A loja salva o pedido e o endereço no Supabase antes de redirecionar. O método e o parcelamento exibidos dependem da configuração da oferta no painel IronPay. O link conferido oferece Pix.
 
-A API exige nome, e-mail, celular, CPF/CNPJ e endereço. A conta autenticada é mantida em cookie `HttpOnly`, `SameSite=Lax` e `Secure` em produção; sessões e pedidos ficam associados ao usuário no Supabase. Para cartão, o servidor encaminha os dados diretamente à API IronPay e não os grava na base. O pagamento em cartão pede três parcelas; a condição de juros depende da oferta configurada na IronPay.
-
-O acesso à rota `/products` retornou HTTP 404 durante a configuração. Confirme no painel IronPay se a chave é um token de API e copie os hashes do produto e da oferta antes de habilitar pagamentos.
+Para confirmar pagamentos e atualizar automaticamente o rastreamento, a integração direta requer uma credencial de API válida, o hash interno do produto e o webhook configurado. O link público identifica a oferta, mas não fornece esses dados. Não considere um pedido pago apenas porque o comprador voltou à loja.
 
 ## Imagens
 

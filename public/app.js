@@ -59,6 +59,11 @@ function addressFields(){
 }
 async function payment(o){
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
+  if(store.checkoutSelected){
+    notice('Abrindo o checkout seguro da IronPay…');
+    try{const {url}=await api('checkout-url',{id:o.id});if(ticket===view)location.assign(url)}catch(err){if(ticket===view)notice(err.message,true)}
+    return;
+  }
   if(!store.ready){notice('O pagamento ainda está sendo configurado. Seu pedido ficou salvo em Meus pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
   const container=$('#paymentBrick');container.innerHTML=`<div class="switches"><button id="selectPix">Pix</button><button id="selectCard">Cartão · 3x</button></div><div id="methodBody"></div>`;
   const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
@@ -128,7 +133,8 @@ document.addEventListener('click',async e=>{
  await ready;
  try{
  if(button.dataset.track){busy(button,true);await trackOrder(button.dataset.track);return}
- if(button.dataset.order){busy(button,true);let id=button.dataset.order;
+  if(button.dataset.order){busy(button,true);let id=button.dataset.order;
+  if(store.checkoutSelected){const {url}=await api('checkout-url',{id});location.assign(url);return}
   if(!store.ready){const o=(await api('orders')).find(r=>r.id===id);if(!o)throw Error('Pedido não encontrado.');await payment(o);return}
   const o=await api('status',{id});if(['novo','recusado','cancelado'].includes(o.status))await payment(o);else resultView(o);return}
  switch(button.dataset.action){
