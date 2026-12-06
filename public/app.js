@@ -61,11 +61,32 @@ async function payment(o){
   }
   $('#selectPix').onclick=()=>select('pix');$('#selectCard').onclick=()=>select('credit_card');select('pix');
 }
-const deliverySteps=['preparando','em_rota','no_estado','na_cidade','entregue'];
-const deliveryLabels=['Preparando','Em rota','No seu estado','Na sua cidade','Entregue'];
+const deliverySteps=[
+  'saiu_loja','chegou_correio','em_preparacao','saiu_entrega_1',
+  'chegou_proximo_estado','chegou_estado','chegou_proximo_cidade',
+  'chegou_cidade','no_correio_cidade','saiu_entrega_final','entregue'
+];
+function deliveryLabels(o){
+  const city=o.city?esc(o.city):'sua cidade', state=o.state?esc(o.state):'seu estado';
+  return [
+    'Saiu da loja',
+    'Chegou no correio',
+    'Em preparação',
+    'Saiu para entrega',
+    `Chegou próximo ao estado do CEP`,
+    `Chegou no estado (${state})`,
+    `Chegou próximo à cidade`,
+    `Chegou na cidade (${city})`,
+    `Preparando no correio de ${city}`,
+    'Saiu para entrega final',
+    'Entregue',
+  ];
+}
 function tracker(o){
- const current=Math.max(0,deliverySteps.indexOf(o.deliveryStatus||'preparando'));
- return `<section class="tracking"><div class="tracking-head"><div><small>ACOMPANHAMENTO</small><h3>Seu pedido está ${deliveryLabels[current].toLowerCase()}</h3></div><span class="tracking-icon">▰</span></div><div class="track-progress" role="progressbar" aria-label="Progresso do pedido" aria-valuemin="1" aria-valuemax="5" aria-valuenow="${current+1}"><span style="width:${current*25}%"></span></div><ol class="track-steps">${deliveryLabels.map((label,index)=>`<li class="${index<current?'done':index===current?'current':''}"><span></span><div><b>${label}</b><small>${index<current?'Etapa concluída':index===current?'Atualização confirmada':'Aguardando atualização'}</small></div></li>`).join('')}</ol><p class="track-note">As etapas avançam conforme o envio é atualizado.</p></section>`;
+ const labels=deliveryLabels(o);
+ const current=Math.max(0,deliverySteps.indexOf(o.deliveryStatus||deliverySteps[0]));
+ const pct=Math.round(current/(deliverySteps.length-1)*100);
+ return `<section class="tracking"><div class="tracking-head"><div><small>ACOMPANHAMENTO</small><h3>Seu pedido está: ${labels[current]}</h3></div><span class="tracking-icon">▰</span></div><div class="track-progress" role="progressbar" aria-label="Progresso do pedido" aria-valuemin="1" aria-valuemax="${deliverySteps.length}" aria-valuenow="${current+1}"><span style="width:${pct}%"></span></div><ol class="track-steps">${labels.map((label,index)=>`<li class="${index<current?'done':index===current?'current':''}"><span></span><div><b>${label}</b><small>${index<current?'Etapa concluída':index===current?'Atualização confirmada':'Aguardando atualização'}</small></div></li>`).join('')}</ol><p class="track-note">Cada etapa avança a cada 24 horas.</p></section>`;
 }
 function showTracking(o){display('Acompanhar pedido',`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b></p>${tracker(o)}`)}
 async function trackOrder(id){const rows=await api('orders');const order=rows.find(item=>item.id===id);if(!order)throw Error('Pedido não encontrado.');showTracking(order)}
