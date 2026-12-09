@@ -95,10 +95,16 @@ async function shipping(raw) {
 
 async function recordPayment(db,o,payment){
     if(String(payment.external_reference)!==o.id||Math.round(payment.transaction_amount*100)!==o.total||payment.currency_id!=='BRL'||!payment.id) fail('Não foi possível conferir o pagamento.',502);
-    if(o.payment && String(payment.id)!==o.payment)fail('Pagamento divergente.',409);
+    if(o.payment && String(payment.id)!==o.payment){
+      const attempt=await db.first('SELECT session_id FROM payment_attempts WHERE order_id=?',o.id);
+      if(o.provider==='eaglepay'&&payment.payment_method_id==='credit_card'&&attempt?.session_id===o.payment&&o.status==='pendente'){
+        await db.run('UPDATE orders SET payment=? WHERE id=? AND payment=?',String(payment.id),o.id,o.payment);o={...o,payment:String(payment.id)};
+      }else fail('Pagamento divergente.',409);
+    }
     const status=({approved:'pago',rejected:'recusado',cancelled:'cancelado',refunded:'estornado',partially_refunded:'estorno_parcial',charged_back:'contestado'})[payment.status]||'pendente';
     const pix=payment.point_of_interaction?.transaction_data;
     if(pix?.qr_code) await db.run('UPDATE payment_attempts SET code=?,qr_url=? WHERE order_id=?',pix.qr_code,/^https:\/\//i.test(pix.qr_url||'')?pix.qr_url:null,o.id);
+    if(payment.cardSession)await db.run('UPDATE payment_attempts SET session_id=?,element_token=?,session_secret=?,compat_date=? WHERE order_id=?',payment.cardSession.sessionId,payment.cardSession.elementToken,payment.cardSession.sessionSecret,payment.cardSession.compatDate,o.id);
     // On first payment confirmation, stamp shipping_updated so the 24h step clock starts now.
     await db.run(`UPDATE orders SET payment=?,status=?,method=?,shipping_status=CASE WHEN ?='pago' AND shipping_status IS NULL THEN ? ELSE shipping_status END,shipping_updated=CASE WHEN ?='pago' AND shipping_status IS NULL THEN ? ELSE shipping_updated END WHERE id=? AND (payment IS NULL OR payment=?) AND
       (status IN ('novo','pendente') OR status=? OR (status='pago' AND ? IN ('estorno_parcial','estornado','contestado')) OR (status='estorno_parcial' AND ?='estornado'))`,
@@ -110,8 +116,9 @@ async function recordPayment(db,o,payment){
 
 async function paymentView(db,o,pix){
     if(o.status!=='pendente')return expose(o);
-    const cached=await db.first('SELECT code,qr_url FROM payment_attempts WHERE order_id=?',o.id);
-    return {...expose(o),qr:pix?.qr_code_base64,code:pix?.qr_code||cached?.code,qrUrl:cached?.qr_url};
+    const cached=await db.first('SELECT code,qr_url,session_id,element_token,session_secret,compat_date FROM payment_attempts WHERE order_id=?',o.id);
+    const cardSession=cached?.session_id&&cached.session_id===o.payment?{sessionId:cached.session_id,elementToken:cached.element_token,sessionSecret:cached.session_secret,compatDate:cached.compat_date}:undefined;
+    return {...expose(o),qr:pix?.qr_code_base64,code:pix?.qr_code||cached?.code,qrUrl:cached?.qr_url,cardSession};
 }
 
 export async function api(req,env,db,ip) {
@@ -145,11 +152,12 @@ export async function api(req,env,db,ip) {
   const token=(req.headers.get('cookie')||'').match(/(?:^|;\s*)poulpy=([0-9a-f-]{36})/)?.[1];
   const session=token?await digest(token):'';
   const user=session?await db.first('SELECT u.id,u.name,u.email FROM users u JOIN sessions s ON s.uid=u.id WHERE s.token=? AND s.expiry>?',session,Date.now()):null;
-  const provider=env.PAYMENT_PROVIDER||'cakto';
-  const providerReady=Boolean(providers[provider]?.config(env).ready);
+  const provider=env.PAYMENT_PROVIDER||'eaglepay';
+  const providerConfig=providers[provider]?.config(env)||{};
+  const providerReady=Boolean(providerConfig.ready||providerConfig.pixReady||providerConfig.cardReady);
   const price=Number(env.BOOK_PRICE_CENTS||4990);
   if(!Number.isSafeInteger(price)||price<=0) fail('Preço indisponível.',503);
-  if(path==='store'&&!post) return json({price,user,ready:providerReady,checkoutSelected:false,checkoutReady:false,pixReady:providerReady,cardReady:false,publicKey:''});
+  if(path==='store'&&!post) return json({price,user,ready:providerReady,checkoutSelected:false,checkoutReady:false,pixReady:Boolean(providerConfig.pixReady??providerReady),cardReady:Boolean(providerConfig.cardReady),publicKey:''});
   const cookie=(value,age)=>'poulpy='+value+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age+((new URL(req.url).protocol==='https:'||env.COOKIE_SECURE==='true')?'; Secure':'');
   if(path==='logout'&&post){await db.run('DELETE FROM sessions WHERE token=?',session);return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
   if(['login','register'].includes(path)&&post) {
@@ -206,6 +214,25 @@ export async function api(req,env,db,ip) {
     }
     return json({ok:true});
   }
+  if(path==='notifications/eaglepay'&&post){
+    const secret=env.EAGLE_SECRET_KEY;if(!secret)return json({ok:false},503);
+    const timestamp=req.headers.get('x-eagle-timestamp')||'',signature=req.headers.get('x-eagle-signature')||'';
+    if(!/^\d{1,12}$/.test(timestamp)||Math.abs(Date.now()/1000-Number(timestamp))>300||!/^sha256=[a-f0-9]{64}$/i.test(signature))return json({error:'Assinatura inválida.'},401);
+    const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const expected='sha256='+hex(await crypto.subtle.sign('HMAC',key,encoder.encode(`${timestamp}.${raw}`)));
+    const received=signature.toLowerCase();let diff=received.length^expected.length;
+    for(let i=0;i<Math.max(received.length,expected.length);i++)diff|=(received.charCodeAt(i)||0)^(expected.charCodeAt(i)||0);
+    if(diff!==0)return json({error:'Assinatura inválida.'},401);
+    const txId=field(b.transactionId||b.id,120);if(!txId)return json({ok:true});
+    let orderId=field(new URL(req.url).searchParams.get('order_id'),80);
+    if(!/^[0-9a-f-]{36}$/i.test(orderId))orderId=field(b.externalId,80);
+    let order=/^[0-9a-f-]{36}$/i.test(orderId)?await db.first('SELECT * FROM orders WHERE id=? AND provider=?',orderId,'eaglepay'):null;
+    if(!order)order=await db.first('SELECT * FROM orders WHERE payment=? AND provider=?',txId,'eaglepay');
+    if(!order)return json({ok:true});
+    const payment=await providers.eaglepay.read(env,txId,order);
+    if(b.enStatusTransaction==='paid'&&payment.status!=='approved')return json({ok:false},503);
+    await recordPayment(db,order,payment);return json({ok:true});
+  }
   if(!user) fail('Entre na sua conta para continuar.',401);
   if(path==='profile'&&!post){
     const profile=await db.first('SELECT phone,document,cep,street,number,district,extra,city,state FROM user_profiles WHERE user_id=?',user.id);
@@ -249,13 +276,16 @@ export async function api(req,env,db,ip) {
     if(!o) fail('Pedido não encontrado.',404);
     const attempt=await db.first('SELECT * FROM payment_attempts WHERE order_id=?',o.id);
     if(!o.payment && path==='status')return json(attempt?{...expose(o),status:'pendente'}:expose(o));
-    const pix=b.form?.payment_method_id==='pix';
     const name=attempt?.gateway||(o.payment?o.provider:provider);
     const gateway=providers[name];
-    if(!gateway?.config(env).ready){
+    const method=b.form?.payment_method_id||(o.method==='credit_card'?'credit_card':'pix');
+    const config=gateway?.config(env)||{};
+    const methodReady=method==='pix'?Boolean(config.pixReady??config.ready):Boolean(config.cardReady??config.ready);
+    if(!gateway||!methodReady){
       if(path==='status')return json(await paymentView(db,o));
       fail('Esta forma de pagamento está indisponível no momento.',503);
     }
+    if(o.payment&&attempt?.session_id===o.payment&&o.status==='pendente')return json(await paymentView(db,o));
     if(o.payment){
       try{return json(await recordPayment(db,o,await gateway.read(env,o.payment,o)))}
       catch{if(path==='status')return json(await paymentView(db,o));fail('Consulte o pagamento em Meus pedidos.',502)}

@@ -10,6 +10,7 @@ try {
  await pool.query(readFileSync('supabase/migrations/0003_shipping_steps.sql','utf8'));
  await pool.query(readFileSync('supabase/migrations/0004_user_profiles.sql','utf8'));
  await pool.query(readFileSync('supabase/migrations/0005_cakto_offers.sql','utf8'));
+ await pool.query(readFileSync('supabase/migrations/0006_eaglepay_card_session.sql','utf8'));
  await pool.query('CREATE INDEX IF NOT EXISTS orders_user_created_idx ON public.orders(uid,created DESC)');
  await pool.query('GRANT USAGE ON SCHEMA public TO service_role');
  await pool.query('GRANT ALL ON public.users,public.sessions,public.orders,public.attempts,public.payment_attempts,public.ezfy_webhook_events,public.payment_transactions,public.user_profiles,public.cakto_offers TO service_role');

@@ -4,19 +4,19 @@ Loja de um único livro com Node.js 24, PostgreSQL no Supabase e interface respo
 
 ## Executar
 
-Nesta pasta, copie `.env.example` para `.env`, preencha `DATABASE_URL` e as credenciais REST da Cakto e execute `npm start`. O servidor local usa a porta 4317 e o mesmo banco Supabase do ambiente online. Em produção, cookies recebem a flag `Secure` automaticamente via HTTPS.
+Nesta pasta, copie `.env.example` para `.env`, preencha `DATABASE_URL` e as credenciais da EaglePay e execute `npm start`. O servidor local usa a porta 4317 e o mesmo banco Supabase do ambiente online. Em produção, cookies recebem a flag `Secure` automaticamente via HTTPS.
 
 ## Produto e frete
 
 `BOOK_PRICE_CENTS=4990` define o valor do exemplar em centavos. A loja busca cidade e UF pelo CEP no ViaCEP e aplica uma tarifa própria estável de R$ 4,01 a R$ 9,99 por município. O servidor reconfere endereço, quantidade e total ao criar o pedido.
 
-## Checkout Cakto
+## Checkout EaglePay
 
-A loja gera o Pix pela API pública Cakto, mostra QR Code e copia-e-cola na própria página, e confere o valor devolvido pela Cakto contra o total salvo no pedido. Como o endpoint de cobrança aceita uma oferta e não recebe valor de frete separado, o servidor cria/reutiliza uma oferta do produto para o total exato (livros + frete) antes de criar o Pix. `CAKTO_CLIENT_ID`, `CAKTO_CLIENT_SECRET`, `CAKTO_PRODUCT_ID` e `CAKTO_WEBHOOK_SECRET` são exclusivos do servidor.
+A loja gera Pix pela chave pública da EaglePay e exibe QR Code e copia-e-cola no checkout Poulpy. O cartão usa uma sessão criada pelo servidor e um iframe seguro servido pela EaglePay; os dados do cartão não passam pelo backend da loja. Ambos recebem o total do pedido (livros + frete) calculado no servidor. As chaves EaglePay ficam somente em variáveis de ambiente server-side.
 
-Configure na Cakto um webhook para `https://SEU-DOMINIO/api/notifications/cakto` com eventos de aprovação, estorno e chargeback, e grave o signing secret como `CAKTO_WEBHOOK_SECRET`. A assinatura HMAC e o timestamp são validados sobre o corpo original; depois o servidor consulta o pedido pela API Cakto antes de mudar o status local. O checkout próprio oferece Pix.
+O `postbackUrl` EaglePay é vinculado a cada pedido em `https://SEU-DOMINIO/api/notifications/eaglepay?order_id=...`. O servidor valida a assinatura HMAC-SHA256 e o timestamp sobre o corpo original e consulta a transação pela API antes de mudar o status local. O domínio público da loja precisa ser liberado pelo suporte EaglePay para o checkout de cartão embutido.
 
-A Cakto adiciona cada oferta dinâmica ao catálogo do produto e pode incluí-la no checkout padrão. A API atual não documenta um campo de frete ou valor arbitrário no endpoint de cobrança, então este método cria uma oferta por total distinto usado pela loja.
+**Atenção:** a documentação EaglePay informa que a API opera somente em produção; cobranças criadas são reais. Não execute uma compra de teste com valor real.
 
 ## Imagens
 
@@ -40,10 +40,11 @@ Add these variables in Vercel Project Settings → Environment Variables, for Pr
 - `SUPABASE_PUBLISHABLE_KEY`
 - `SUPABASE_SECRET_KEY` — server-side only.
 - `BOOK_PRICE_CENTS`
-- `PAYMENT_PROVIDER=cakto`
-- `CAKTO_CLIENT_ID` e `CAKTO_CLIENT_SECRET` — credenciais de API REST, servidor apenas, com escopos `write offers` e `write payments`.
-- `CAKTO_PRODUCT_ID` — ID do produto Cakto existente.
-- `CAKTO_WEBHOOK_SECRET` — segredo de assinatura do webhook.
+- `PAYMENT_PROVIDER=eaglepay`
+- `EAGLE_CLIENT_ID`
+- `EAGLE_PUBLIC_KEY` — Pix.
+- `EAGLE_SECRET_KEY` — cartão, consultas e assinatura dos webhooks; servidor apenas.
+- `EAGLE_INTEGRATION_ID` — somente se solicitado para configurar o cartão global.
 - `PUBLIC_ORIGIN` — the deployed HTTPS origin, used by payment notifications.
 
 Never add `.env` to GitHub. After configuring Vercel variables, deploy the `main` branch. Apply database migrations separately with `node --env-file=.env supabase/apply.mjs` from a trusted local environment.

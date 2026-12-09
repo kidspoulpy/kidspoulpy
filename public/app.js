@@ -9,7 +9,7 @@ function maskCEP(value){return digits(value).slice(0,8).replace(/(\d{5})(\d)/,'$
 function validCPF(value){const d=digits(value);if(d.length!==11||/^([0-9])\1{10}$/.test(d))return false;for(let n=9;n<=10;n++){let sum=0;for(let i=0;i<n;i++)sum+=Number(d[i])*(n+1-i);let check=sum*10%11;if(check===10)check=0;if(check!==Number(d[n]))return false}return true}
 let store = {price:4990}, quantity = Math.max(0,Math.min(20,parseInt(localStorage.getItem('poulpy-cart'))||0));
 let address = {}, quote, next = '', checkoutId, brick, view=0;
-let checkoutEventId='';
+let checkoutEventId='',cardMessageHandler=null;
 const clipTitles={letras:'O alfabeto ganha voz',animais:'Quem é esse bicho?',frutas:'Uma feira de descobertas'};
 const titles={estorno_parcial:'Estorno parcial',novo:'Aguardando pagamento',pendente:'Pagamento em análise',pago:'Pagamento aprovado',recusado:'Pagamento recusado',cancelado:'Pagamento cancelado',estornado:'Pagamento estornado',contestado:'Pagamento contestado'};
 const productId='poulpy-livro-sonoro';
@@ -31,6 +31,7 @@ function sync(){
 }
 const ready=api('store').then(data=>{store=data;sync();metaTrack('ViewContent',metaProductParams(1))}).catch(()=>{});sync();
 function display(title,html){
+  if(cardMessageHandler){window.removeEventListener('message',cardMessageHandler);cardMessageHandler=null}
   view++;brick?.unmount();brick=null;screen.innerHTML='<h2 id="dialogTitle">'+title+'</h2>'+html+'<p id="notice" role="status"></p>';
   panel.setAttribute('aria-labelledby','dialogTitle');if(!panel.open)panel.showModal();panel.scrollTop=0;
 }
@@ -72,10 +73,10 @@ function addressFields(){
 async function payment(o){
   display('Pagamento',`<div class="line"><span>${o.quantity} livro(s) + frete</span><strong>${money(o.total)}</strong></div><div id="paymentBrick"></div>`);const ticket=view;
   if(!store.ready){notice('O pagamento ainda está sendo configurado. Seu pedido ficou salvo em Meus pedidos.');screen.insertAdjacentHTML('beforeend',primary('Meus pedidos','orders'));return}
-  const container=$('#paymentBrick');container.innerHTML='<p>Pix · valor total do pedido, com frete</p><button id="generatePix" class="primary wide" type="button">Gerar QR Code Pix</button>';
+  const container=$('#paymentBrick');container.innerHTML=`<p>Escolha como quer pagar o total do pedido, incluindo frete.</p><button id="generatePix" class="primary wide" type="button">Pagar com Pix</button>${store.cardReady?'<button id="generateCard" class="secondary wide" type="button">Pagar com cartão</button>':''}`;
   const tracking=Object.fromEntries(['utm_source','utm_medium','utm_campaign','utm_term','utm_content','src','sck'].map(key=>[key,new URLSearchParams(location.search).get(key)||'']));
-  let fingerprint=localStorage.getItem('poulpy-fingerprint');if(!fingerprint){fingerprint='fp_'+crypto.randomUUID();localStorage.setItem('poulpy-fingerprint',fingerprint)}
-  $('#generatePix').onclick=async e=>{const button=e.currentTarget;busy(button,true);try{metaTrack('AddPaymentInfo',{...metaOrderParams(o),payment_method:'pix'});const result=await api('pay',{id:o.id,form:{payment_method_id:'pix',tracking,fingerprint}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};
+  const start=method=>async e=>{const button=e.currentTarget;busy(button,true);try{metaTrack('AddPaymentInfo',{...metaOrderParams(o),payment_method:method});const result=await api('pay',{id:o.id,form:{payment_method_id:method,tracking}});if(ticket===view)resultView(result)}catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false)}};
+  $('#generatePix').onclick=start('pix');$('#generateCard')?.addEventListener('click',start('credit_card'));
 }
 const deliverySteps=[
   'saiu_loja','chegou_correio','em_preparacao','saiu_entrega_1',
@@ -108,7 +109,18 @@ function showTracking(o){display('Acompanhar pedido',`<p>Pedido <b>#${esc(o.id.s
 async function trackOrder(id){const rows=await api('orders');const order=rows.find(item=>item.id===id);if(!order)throw Error('Pedido não encontrado.');showTracking(order)}
 function resultView(o){
   if(o.status==='pago'){metaPurchase(o);if(o.id===checkoutId){quantity=0;checkoutId=null;checkoutEventId='';sync()}}
-  display(o.code && o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${o.status==='pago'?`<button class="secondary wide" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}${primary('Ver meus pedidos','orders')}`);
+  display(o.cardSession&&o.status==='pendente'?'Pagamento com cartão':o.code&&o.status==='pendente'?'Pague com Pix':(titles[o.status]||'Seu pedido'),`<p>Pedido <b>#${esc(o.id.slice(0,8).toUpperCase())}</b> · ${money(o.total)}</p>${o.cardSession&&o.status==='pendente'?`<p>Preencha os dados no formulário seguro da EaglePay para concluir o pagamento.</p><iframe id="eagleCardFrame" title="Pagamento seguro com cartão" src="https://checkout.eaglepagamentos.com.br/embed/global-card" allow="payment" referrerpolicy="no-referrer" style="display:block;width:100%;min-height:520px;border:0;border-radius:14px;background:#fff"></iframe>`:''}${o.code?`<p>Escaneie o QR Code no aplicativo do seu banco ou copie o código Pix.</p>${o.qrUrl?`<img class="qr" alt="QR Code Pix" referrerpolicy="no-referrer" src="${esc(o.qrUrl)}">`:o.qr?`<img class="qr" alt="QR Code Pix" src="data:image/png;base64,${esc(o.qr)}">`:''}<label>Pix copia e cola<input id="pixCode" readonly value="${esc(o.code)}"></label><button class="secondary wide" data-action="copy">Copiar código Pix</button>`:''}${o.status==='pago'?`<button class="secondary wide" data-track="${esc(o.id)}">Acompanhar pedido</button>`:''}${primary('Ver meus pedidos','orders')}`);
+  if(o.cardSession&&o.status==='pendente'){
+    const frame=$('#eagleCardFrame'),origin='https://checkout.eaglepagamentos.com.br',session=o.cardSession;
+    cardMessageHandler=event=>{
+      if(event.origin!==origin||event.source!==frame.contentWindow)return;
+      const type=event.data?.type;
+      if(type==='eagle-embed:ready')frame.contentWindow.postMessage({type:'eagle-embed:init',sessionId:session.sessionId,elementToken:session.elementToken,sessionSecret:session.sessionSecret,compatDate:session.compatDate,locale:'pt'},origin);
+      if(type==='eagle-embed:paid')notice('Pagamento enviado. Confirmando com a EaglePay…');
+      if(type==='eagle-embed:error')notice(String(event.data?.message||'Não foi possível concluir o pagamento.'),true);
+    };
+    window.addEventListener('message',cardMessageHandler);
+  }
   if(o.status==='pendente'){
     const ticket=view;
     async function refresh(){
@@ -166,7 +178,7 @@ document.addEventListener('submit',async e=>{
  }catch(err){if(ticket===view)notice(err.message,true)}finally{busy(button,false);if(f.id==='zipForm')button.textContent='Calcular frete'}
 });
 $('#close').onclick=()=>panel.close();panel.addEventListener('click',e=>{if(e.target===panel){const r=panel.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)panel.close()}});
-panel.addEventListener('close',()=>{view++;brick?.unmount();brick=null;screen.replaceChildren();next=''});
+panel.addEventListener('close',()=>{view++;if(cardMessageHandler){window.removeEventListener('message',cardMessageHandler);cardMessageHandler=null}brick?.unmount();brick=null;screen.replaceChildren();next=''});
 const photos=[['livro','Capa do livro'],['alfabeto','Página do alfabeto'],['animais','Página dos animais'],['frutas','Página das frutas']];
 const dots=$('.dots');photos.forEach(([file,label],i)=>{const b=document.createElement('button');b.setAttribute('aria-label',label);b.setAttribute('aria-pressed',i===0);b.onclick=()=>{const img=$('#heroBook');img.src='/assets/'+file+'.webp';img.alt=label;img.classList.toggle('inside',i>0);[...dots.children].forEach(x=>x.setAttribute('aria-pressed',x===b))};dots.append(b)});
 const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
